@@ -128,8 +128,8 @@ No `rolling`, cada modelo grava `{dataset}_{modelo}_rolling.csv` (formato longo:
   3. `Hybrid_ARIMA_NHITS_blocks` – correção por blocos de passos (DIRMO aninhado, Ben Taieb et al., 2012): o passo i vem do N-HiTS de menor H ≥ i; arquivo em `results/forecasts/hybrid_blocks/`;
   4. `Hybrid_ARIMA_NHITS_blocks_alpha` – blocos com α por bloco.
   O ARIMA de validação (ajustado só no treino) fica em `results/forecasts/arima/{dataset}_arima_val_rolling.csv`, as previsões do N-HiTS na validação em `results/residuals/{dataset}_nhits_residuals_val_rolling.csv` e os α escolhidos em `results/metrics/{dataset}_hybrid_alpha.csv`. `hybrid.residual_input_size` (padrão 96, como Liu et al., 2025) define o contexto do N-HiTS dos resíduos; `hybrid.residual_input_size_grid: [96, 336]` escolhe o contexto por H na validação (HPO leve; nunca no teste).
-  Ressalvas: o N-HiTS usa o bloco de validação para early stopping, então suas previsões ali são otimistas e α tende a ser um pouco maior do que seria com dados inéditos; o DIRMO aninhado não é o DIRMO original (uma rede por bloco), que o NeuralForecast não permite; exige rodar ARIMA (passo 1) e N-HiTS dos resíduos (passo 5) de novo para gerar os arquivos de validação.
-- **Híbrido ARIMA–N-HiTS com correção do erro de h passos** — `src/models/hybrid_hstep_backtest.py`, seção `hybrid_hstep` do YAML, opção 20. Corrige dois pontos do híbrido aditivo: (i) a rede é treinada no **erro real de h passos** do ARIMA (backtest rolling fora da amostra: AutoARIMA ajustado nos primeiros `fit_frac` do treino, parâmetros fixos, origens a cada `stride` passos), e não no resíduo de 1 passo; (ii) a rede recebe o **trecho completo**: a exógena `path` vale a série original no contexto e a previsão do ARIMA nos H passos. Cada origem do backtest é uma série curta (contexto + H) no NeuralForecast, com alvo 0 no contexto e o erro de h passos nos H passos finais (sem scaler, sem early stopping, `max_steps` da rede NHITS_RES). Duas redes por H: **A** (só origens do treino) prevê a validação e escolhe o α(H) sem otimismo; **B** (treino+validação) prevê o teste. Colunas avaliadas: `Hybrid_ARIMA_NHITS_hstep` (aditivo) e `Hybrid_ARIMA_NHITS_hstep_alpha`; evidências em `results/metrics/{dataset}_hybrid_hstep_alpha.csv` (α, MSE de validação e `skill_residual`) e backtest em `results/forecasts/hybrid_hstep/`. É um cenário **adicional**: os híbridos anteriores seguem inalterados para comparação.
+  Ressalvas: o N-HiTS usa o bloco de validação para early stopping, então suas previsões ali são otimistas e α tende a ser um pouco maior do que seria com dados inéditos; o DIRMO aninhado não é o DIRMO original (uma rede por bloco), que o NeuralForecast não permite; exige rodar ARIMA (opção 3) e N-HiTS dos resíduos (opção 6) de novo para gerar os arquivos de validação.
+- **Híbrido ARIMA–N-HiTS com correção do erro de h passos** — `src/models/hybrid_hstep_backtest.py`, seção `hybrid_hstep` do YAML, opção 8. Corrige dois pontos do híbrido aditivo: (i) a rede é treinada no **erro real de h passos** do ARIMA (backtest rolling fora da amostra: AutoARIMA ajustado nos primeiros `fit_frac` do treino, parâmetros fixos, origens a cada `stride` passos), e não no resíduo de 1 passo; (ii) a rede recebe o **trecho completo**: a exógena `path` vale a série original no contexto e a previsão do ARIMA nos H passos. Cada origem do backtest é uma série curta (contexto + H) no NeuralForecast, com alvo 0 no contexto e o erro de h passos nos H passos finais (sem scaler, sem early stopping, `max_steps` da rede NHITS_RES). Duas redes por H: **A** (só origens do treino) prevê a validação e escolhe o α(H) sem otimismo; **B** (treino+validação) prevê o teste. Colunas avaliadas: `Hybrid_ARIMA_NHITS_hstep` (aditivo) e `Hybrid_ARIMA_NHITS_hstep_alpha`; evidências em `results/metrics/{dataset}_hybrid_hstep_alpha.csv` (α, MSE de validação e `skill_residual`) e backtest em `results/forecasts/hybrid_hstep/`. É um cenário **adicional**: os híbridos anteriores seguem inalterados para comparação.
 - **Híbrido Prophet + N-HiTS:** um N-HiTS por H treinado nos resíduos do Prophet de treino+val; em cada origem o Prophet é reajustado e os resíduos do contexto recalculados. A janela de contexto dos resíduos é a mesma do híbrido com ARIMA (`hybrid.residual_input_size`); as variantes α e blocos existem só para o ARIMA.
 - **Ingênuos (último valor e sazonal):** calculados na própria avaliação, nos dois protocolos.
 
@@ -167,14 +167,14 @@ Checklist para Ubuntu com GPU NVIDIA:
 
 1. `nvidia-smi` deve funcionar. O `poetry.lock` fixa PyTorch 2.12 com CUDA 13, que em geral exige driver NVIDIA recente (580 ou superior); com driver mais antigo o pipeline roda, mas na CPU.
 2. `chmod +x scripts/*.sh && ./scripts/setup_venv.sh` (ou `poetry install`).
-3. No menu de `scripts/run_experiment.sh`, a opção **11** mostra qual dispositivo será usado e o motivo (equivale a `poetry run python src/utils/compute.py`).
+3. No menu de `scripts/run_experiment.sh`, a opção **10** mostra qual dispositivo será usado e o motivo (equivale a `poetry run python src/utils/compute.py`).
 4. Statsforecast (ARIMA, ETS), Prophet e as métricas continuam na CPU.
 
 Os resultados em GPU e CPU não são idênticos bit a bit (operações CUDA não determinísticas); registre o dispositivo usado junto dos resultados.
 
 ### Testes estatísticos
 
-Rodar a etapa 9 (avaliação) no protocolo `rolling` também gera, em `results/metrics/`:
+Rodar a opção 18 (avaliação) no protocolo `rolling` também gera, em `results/metrics/`:
 
 | Arquivo | Conteúdo |
 | --- | --- |
@@ -207,31 +207,41 @@ Será exibido o seguinte menu:
 
 Escolha a etapa do experimento:
 
-[0]  📥 Baixar Datasets
-[1]  🏃 Executar Pipeline Completo
+[0]  🏃 Executar Pipeline Completo
 
---------------------------------------------------------
+━━ 1. INGESTÃO ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-[2]  📈 ARIMA Baseline
-[3]  📉 ETS Baseline
-[4]  🔮 Prophet Baseline
+[1]  📥 Baixar Datasets
+[2]  🔎 Verificação prévia dos dados
 
---------------------------------------------------------
+━━ 2. MODELOS ESTATÍSTICOS ━━━━━━━━━━━━━━━━━━━━━━━━━━━
+     (Naive e Naive sazonal são calculados na avaliação, opção 18)
 
-[5]  🧠 N-HiTS sobre resíduos ARIMA
-[6]  🔗 Híbrido ARIMA + N-HiTS
-[7]  🧬 Híbrido Prophet + N-HiTS
-[20] 🧪 Híbrido ARIMA–N-HiTS com correção do erro de h passos
+[3]  📈 ARIMA Baseline (gera os resíduos dos híbridos)
+[4]  📉 ETS Baseline
+[5]  🔮 Prophet Baseline
 
---------------------------------------------------------
+━━ 3. MODELOS HÍBRIDOS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+     (com hpo.enabled no YAML, rode a opção 11 antes dos híbridos 6–9)
 
-[8]  🤖 Deep Learning Baselines (todas as redes, cada uma em um processo próprio)
-[12] [13] [14] [15]  só MLP | só LSTM | só N-HiTS | só Informer
-[16] ♻️  Retomar o Informer (pula os H já concluídos)
-[9]  📊 Avaliação de Métricas
-[10] 🎨 Geração de Gráficos
-[17] 🔎 Verificação prévia dos dados | [18] ✅ Conferência final (falta algum modelo?)
-[19] 🔧 Otimização de hiperparâmetros das redes (Optuna)
+[6]  🧠 N-HiTS sobre os resíduos do ARIMA (exige 3)
+[7]  🔗 Híbrido ARIMA + N-HiTS (exige 3 e 6)
+[8]  🧪 Híbrido ARIMA–N-HiTS com correção do erro de h passos (exige 3)
+[9]  🧬 Híbrido Prophet + N-HiTS
+
+━━ 4. MODELOS NEURAIS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+[10] 🖥️  Diagnóstico: GPU ou CPU?
+[11] 🔧 Otimização de hiperparâmetros das redes (Optuna; NHITS_RES exige 3)
+[12] 🤖 Deep Learning Baselines (todas as redes, cada uma em um processo próprio)
+[13] [14] [15] [16]  só MLP | só LSTM | só N-HiTS | só Informer
+[17] ♻️  Retomar o Informer (pula os H já concluídos)
+
+━━ 5. AVALIAÇÃO E RESULTADOS ━━━━━━━━━━━━━━━━━━━━━━━━━
+
+[18] 📊 Avaliação de Métricas (Naive e testes estatísticos incluídos)
+[19] 🎨 Geração de Gráficos (exige 18)
+[20] ✅ Conferência final (falta algum modelo?)
 
 --------------------------------------------------------
 
@@ -243,7 +253,7 @@ Escolha a etapa do experimento:
 Para rodar uma etapa direto, sem menu — útil junto com `nohup`, `tmux` ou `screen` em treinos longos:
 
 ```bash
-bash scripts/run_experiment.sh 1   # roda o pipeline completo e sai, sem esperar ENTER
+bash scripts/run_experiment.sh 0   # roda o pipeline completo e sai, sem esperar ENTER
 ```
 
 Cada execução gera automaticamente:
@@ -251,11 +261,11 @@ Cada execução gera automaticamente:
 - Um log completo por etapa em `logs/`
 - Uma linha em `results/execution_times.csv` com timestamp, duração, status e commit do git — útil para reportar custo computacional na dissertação
 
-No pipeline completo (opção 1), **cada etapa roda separadamente para cada dataset** (variável de ambiente `PF_DATASETS`, que tem prioridade sobre a `EXECUTION_LIST`). A falha de uma etapa **não interrompe** as demais, e só são puladas as que dependem dela **naquele dataset** (N-HiTS de resíduos e Híbrido ARIMA dependem do ARIMA do mesmo dataset; gráficos dependem da avaliação). Antes de treinar, uma **verificação prévia** (`src/ingestion/preflight.py`) confere por dataset se o bronze está íntegro (sem data repetida, buraco, valor ausente ou sentinela como `-9999`) e cabe no protocolo rolling; o dataset que falhar é excluído e reportado. A ingestão regenera sozinha um bronze antigo com problemas. Ao final, a **conferência final** (`src/metrics/check_outputs.py`, opção 18) lista todo modelo/horizonte/dataset que falta e quantas janelas de cada um estão incompletas; a execução só é "completa" se ela passar. O commit registrado leva o sufixo `+alterado` se houver mudanças não commitadas em `src`, `scripts`, `config` ou `tests`. Ao final é gravado `results/run_summary_<data>.txt` com as etapas que falharam ou foram puladas e as linhas de erro (❌), aviso (⚠) e alerta de viés (🚨) dos logs. O código de saída é diferente de 0 se algo falhou.
+No pipeline completo (opção 0), **cada etapa roda separadamente para cada dataset** (variável de ambiente `PF_DATASETS`, que tem prioridade sobre a `EXECUTION_LIST`). A falha de uma etapa **não interrompe** as demais, e só são puladas as que dependem dela **naquele dataset** (N-HiTS de resíduos e Híbrido ARIMA dependem do ARIMA do mesmo dataset; gráficos dependem da avaliação). Antes de treinar, uma **verificação prévia** (`src/ingestion/preflight.py`) confere por dataset se o bronze está íntegro (sem data repetida, buraco, valor ausente ou sentinela como `-9999`) e cabe no protocolo rolling; o dataset que falhar é excluído e reportado. A ingestão regenera sozinha um bronze antigo com problemas. Ao final, a **conferência final** (`src/metrics/check_outputs.py`, opção 20) lista todo modelo/horizonte/dataset que falta e quantas janelas de cada um estão incompletas; a execução só é "completa" se ela passar. O commit registrado leva o sufixo `+alterado` se houver mudanças não commitadas em `src`, `scripts`, `config` ou `tests`. Ao final é gravado `results/run_summary_<data>.txt` com as etapas que falharam ou foram puladas e as linhas de erro (❌), aviso (⚠) e alerta de viés (🚨) dos logs. O código de saída é diferente de 0 se algo falhou.
 
 ### Otimização de hiperparâmetros (Optuna)
 
-`src/models/hpo.py` otimiza as redes (MLP, LSTM, N-HiTS, Informer e a N-HiTS dos resíduos dos híbridos, chave `NHITS_RES`) **por dataset**, e é ligada por `hpo.enabled` no `config/main_config.yaml` (opção 19 do menu ou a etapa `HPO_<modelo>_<dataset>` do pipeline completo).
+`src/models/hpo.py` otimiza as redes (MLP, LSTM, N-HiTS, Informer e a N-HiTS dos resíduos dos híbridos, chave `NHITS_RES`) **por dataset**, e é ligada por `hpo.enabled` no `config/main_config.yaml` (opção 11 do menu ou a etapa `HPO_<modelo>_<dataset>` do pipeline completo).
 
 - **Sem tocar no teste:** cada tentativa treina só no bloco de treino (early stopping numa parte final dele) e é avaliada em janelas rolantes do bloco de **validação**. O critério é o MSE de validação normalizado pela variância do treino; para `NHITS_RES` é o MSE de validação do híbrido ARIMA + α·N-HiTS.
 - **Mesmo orçamento para todos** (`hpo.n_trials`, 20; o Informer, mais caro, tem `n_trials_by_model`, 8), sampler TPE com a `random_seed`, e a **1ª tentativa é a configuração atual do projeto** (referência): o resultado nunca é pior que ela na validação e a melhora fica registrada.

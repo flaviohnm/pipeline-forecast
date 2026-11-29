@@ -180,7 +180,7 @@ class ArimaScientificBaseline:
             df_res.to_csv(resid_path, index=False)
             print(f"   💾 Resíduos salvos em: {self.resid_dir.name}/{resid_path.name}")
 
-        print("\n🏁 Passo 1 Finalizado. Resíduos prontos para a etapa Híbrida.\n")
+        print("\n🏁 ARIMA Finalizado. Resíduos prontos para a etapa Híbrida.\n")
 
 
 if __name__ == "__main__":
