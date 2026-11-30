@@ -283,6 +283,7 @@ executar_opcao() {
         18) run_and_time "Avaliacao_de_Metricas" "${INHIBIT_CMD}poetry run python src/metrics/evaluate_metrics.py" ;;
         19) run_and_time "Geracao_de_Graficos" "${INHIBIT_CMD}poetry run python src/visualization/plot_results.py" ;;
         20) run_and_time "Conferencia_Final" "poetry run python src/metrics/check_outputs.py" ;;
+        21) run_and_time "Figura_Fluxo_Experimental" "poetry run python src/visualization/fig_fluxo_experimental.py" ;;
         *)
             echo "❌ Opção inválida."
             return 1
@@ -354,6 +355,7 @@ while true; do
     echo "  [18] 📊 Avaliar Métricas (Benchmarking, Naive e testes estatísticos)"
     echo "  [19] 🎨 Gerar Gráficos e Visualizações (exige 18)"
     echo "  [20] ✅ Conferência final (falta algum modelo?)"
+    echo "  [21] 🗺️  Figura 1 da dissertação: fluxo do protocolo (results/figures/)"
     echo "----------------------------------------------------------------------"
     echo "  [S/s] Sair do Orquestrador"
     echo ""
