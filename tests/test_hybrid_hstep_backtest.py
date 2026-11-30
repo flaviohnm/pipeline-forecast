@@ -132,3 +132,19 @@ def test_hybrid_hstep_rolling_ponta_a_ponta(df, arima_files):
     z = out["H"].map(dict(zip(table["H"], table["alpha"])))
     np.testing.assert_allclose(out[HSTEP_ALPHA_COL], out["ARIMA"] + z * out["NHITS_hstep"])
     assert len(validation_origins(INFO, len(df))) > 0
+
+
+def test_escala_do_treino_padroniza_exogena_e_alvo(df):
+    """`path` e alvo em z-score do bloco de treino; a correção volta à escala original (séries de nível alto, ex. ECL)."""
+    from src.models.hybrid_hstep_backtest import train_scale
+
+    big = df.assign(y=df["y"] * 100 + 3000)
+    bt = arima_backtest(big, INFO, 0.5, 24, n_jobs=1)
+    pos = [int(np.flatnonzero(big["ds"].to_numpy() == c)[0]) + 1 for c in sorted(bt["cutoff"].unique())]
+    mu, sd = train_scale(big, INFO["train_size"])
+    np.testing.assert_allclose([mu, sd], [big["y"].iloc[:384].mean(), big["y"].iloc[:384].std(ddof=0)])
+    raw = training_frame(big, bt, pos[:1], INPUT, H)
+    z = training_frame(big, bt, pos[:1], INPUT, H, scale=(mu, sd))
+    np.testing.assert_allclose(z[EXOG_NAME], (raw[EXOG_NAME] - mu) / sd)
+    np.testing.assert_allclose(z["y"], raw["y"] / sd)
+    assert abs(z[EXOG_NAME]).max() < 10

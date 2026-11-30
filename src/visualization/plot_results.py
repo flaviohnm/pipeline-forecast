@@ -14,7 +14,7 @@ warnings.filterwarnings("ignore")
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 sys.path.append(str(BASE_DIR))
 
-from src.utils.general import get_protocol
+from src.utils.general import get_datasets, get_protocol
 
 
 class ResultsPlotter:
@@ -232,8 +232,8 @@ class ResultsPlotter:
         metrics_name = "evaluation_rolling" if rolling else "evaluation_complete"
         hybrid_name = "hybrid_rolling" if rolling else "hybrid_predictions"
 
-        # Puxa a variável de ambiente (ou ETTh1 por padrão se estiver vazio)
-        target_dataset = os.getenv("DATASET", "ETTh1").strip()
+        # DATASET=<nome> ou DATASET=ALL; sem a variável, usa os datasets do experimento (PF_DATASETS/EXECUTION_LIST)
+        target_dataset = os.getenv("DATASET", "").strip()
 
         if target_dataset.upper() == "ALL":
             print("🚀 Modo BATCH detectado: Filtrando datasets com dados PRONTOS para plotagem...")
@@ -253,8 +253,10 @@ class ResultsPlotter:
                 return
             else:
                 print(f"   ✅ Datasets validados e prontos: {', '.join(datasets_to_run)}")
-        else:
+        elif target_dataset:
             datasets_to_run = [target_dataset]
+        else:
+            datasets_to_run = list(get_datasets(self.protocol if rolling else None))
 
         for ds_name in datasets_to_run:
             print(f"\n🖼️  Processando imagens para: {ds_name}")

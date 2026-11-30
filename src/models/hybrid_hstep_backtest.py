@@ -17,6 +17,9 @@ e portanto exatamente uma janela de treino):
   também vê); nos H passos seguintes vale a previsão de h passos do ARIMA feita naquela origem;
 - alvo `y`: 0 no contexto (a rede não usa o próprio alvo passado; ela "lê" `path`) e, nos H passos, o erro
   y_real - ARIMA daquela origem. O NHITS roda sem scaler (a história do alvo é constante).
+- escala: `path` e o alvo são padronizados com média e desvio do BLOCO DE TREINO (z-score global, sem vazamento),
+  como os demais modelos que usam scaler; a correção prevista volta à escala original multiplicando pelo desvio.
+  Sem isso, séries de nível alto (ECL, na casa dos milhares) entram cruas na rede e o treino diverge/enviesa.
 
 Backtest do ARIMA: o AutoARIMA é ajustado nos primeiros `fit_frac` do bloco de treino e, com parâmetros fixos,
 atualiza o estado a cada `stride` passos (cross_validation refit=False). Assim cada previsão do backtest é fora
@@ -111,8 +114,17 @@ def arima_backtest(df, info, fit_frac=0.5, stride=None, n_jobs=-1):
 # ----------------------------------------------------------------------------
 # Montagem dos dados da rede
 # ----------------------------------------------------------------------------
-def _origin_series(df, forecast_by_cutoff, pos, input_size, h, with_target):
-    """Série curta de uma origem `pos`: contexto (y) + H passos (previsão do ARIMA e, no treino, o erro)."""
+def train_scale(df, train_size):
+    """(média, desvio) da série no bloco de treino, usados para padronizar `path` e o alvo da rede."""
+    y = df["y"].iloc[:train_size].to_numpy(dtype=float)
+    sd = float(np.std(y))
+    return float(np.mean(y)), (sd if sd > 0 else 1.0)
+
+
+def _origin_series(df, forecast_by_cutoff, pos, input_size, h, with_target, scale=(0.0, 1.0)):
+    """Série curta de uma origem `pos`: contexto (y) + H passos (previsão do ARIMA e, no treino, o erro).
+    `scale` = (média, desvio) do treino: `path` vira (valor - média)/desvio e o alvo, erro/desvio."""
+    mu, sd = scale
     ctx = df.iloc[pos - input_size : pos]
     fut_ds = df["ds"].iloc[pos : pos + h]
     fc = forecast_by_cutoff.get(df["ds"].iloc[pos - 1])
@@ -123,14 +135,14 @@ def _origin_series(df, forecast_by_cutoff, pos, input_size, h, with_target):
         raise ValueError(f"Datas da previsão do ARIMA divergem das datas reais na origem {pos}.")
     uid = f"o{pos}"
     hist = pd.DataFrame(
-        {"unique_id": uid, "ds": ctx["ds"].to_numpy(), "y": 0.0, EXOG_NAME: ctx["y"].to_numpy(dtype=float)}
+        {"unique_id": uid, "ds": ctx["ds"].to_numpy(), "y": 0.0, EXOG_NAME: (ctx["y"].to_numpy(dtype=float) - mu) / sd}
     )
     fut = pd.DataFrame(
         {
             "unique_id": uid,
             "ds": fut_ds.to_numpy(),
-            "y": (fc["y"].to_numpy() - fc["ARIMA"].to_numpy()) if with_target else 0.0,
-            EXOG_NAME: fc["ARIMA"].to_numpy(dtype=float),
+            "y": (fc["y"].to_numpy(dtype=float) - fc["ARIMA"].to_numpy(dtype=float)) / sd if with_target else 0.0,
+            EXOG_NAME: (fc["ARIMA"].to_numpy(dtype=float) - mu) / sd,
         }
     )
     return hist, fut
@@ -140,23 +152,23 @@ def _by_cutoff(forecasts):
     return {c: g.sort_values("ds").reset_index(drop=True) for c, g in forecasts.groupby("cutoff")}
 
 
-def training_frame(df, backtest, positions, input_size, h):
+def training_frame(df, backtest, positions, input_size, h, scale=(0.0, 1.0)):
     """Uma série (contexto + H) por origem em `positions`, com o erro de h passos do ARIMA como alvo."""
     by_cut = _by_cutoff(backtest)
     parts = []
     for pos in positions:
-        hist, fut = _origin_series(df, by_cut, pos, input_size, h, with_target=True)
+        hist, fut = _origin_series(df, by_cut, pos, input_size, h, with_target=True, scale=scale)
         parts.extend([hist, fut])
     out = pd.concat(parts, ignore_index=True)
     return out
 
 
-def inference_frames(df, forecasts, positions, input_size, h):
+def inference_frames(df, forecasts, positions, input_size, h, scale=(0.0, 1.0)):
     """(histórico, futuro) para prever a correção nas origens `positions` com as previsões do ARIMA dadas."""
     by_cut = _by_cutoff(forecasts)
     hists, futs = [], []
     for pos in positions:
-        hist, fut = _origin_series(df, by_cut, pos, input_size, h, with_target=False)
+        hist, fut = _origin_series(df, by_cut, pos, input_size, h, with_target=False, scale=scale)
         hists.append(hist)
         futs.append(fut[["unique_id", "ds", EXOG_NAME]])
     return pd.concat(hists, ignore_index=True), pd.concat(futs, ignore_index=True)
@@ -182,12 +194,13 @@ def hstep_nhits(h, config, input_size, dataset, max_steps=None):
     return build_nhits(h, config, input_size, dataset=dataset, overrides=overrides)
 
 
-def predict_corrections(nf, df, forecasts, positions, input_size, h):
-    """Correção prevista pela rede para cada origem: cutoff, ds, NHITS (H passos cada)."""
-    hist, futr = inference_frames(df, forecasts, positions, input_size, h)
+def predict_corrections(nf, df, forecasts, positions, input_size, h, scale=(0.0, 1.0)):
+    """Correção prevista pela rede para cada origem, na escala original: cutoff, ds, NHITS (H passos cada)."""
+    hist, futr = inference_frames(df, forecasts, positions, input_size, h, scale=scale)
     pred = nf.predict(df=hist, futr_df=futr).reset_index()
     col = [c for c in pred.columns if c not in ("unique_id", "ds")][0]
     pred = pred.rename(columns={col: "NHITS"})
+    pred["NHITS"] = pred["NHITS"] * scale[1]
     pos_by_uid = {f"o{p}": df["ds"].iloc[p - 1] for p in positions}
     pred["cutoff"] = pred["unique_id"].map(pos_by_uid)
     if pred["cutoff"].isna().any() or len(pred) != h * len(positions):
@@ -215,6 +228,7 @@ def hybrid_hstep_rolling(df, info, config, dataset, df_arima, df_arima_val, back
     bt_pos = [int(np.flatnonzero(df["ds"].to_numpy() == c)[0]) + 1 for c in sorted(backtest["cutoff"].unique())]
     train_end = info["train_size"]
     val_end = train_end + info["rolling"]["val_size"]
+    scale = train_scale(df, train_end)
     factory = model_factory or (lambda h: hstep_nhits(h, config, input_size, dataset, hstep_cfg["max_steps"]))
 
     val_frames, test_frames = [], []
@@ -226,16 +240,16 @@ def hybrid_hstep_rolling(df, info, config, dataset, df_arima, df_arima_val, back
         print(f"   > H={h}: rede A (treino, {len(pos_a)} origens) -> validação; rede B (treino+val, {len(pos_b)}) -> teste")
 
         nf_a = NeuralForecast(models=[factory(h)], freq=info["freq"])
-        nf_a.fit(df=training_frame(df, backtest, pos_a, input_size, h), val_size=0)
-        val = predict_corrections(nf_a, df, df_arima_val, val_pos, input_size, h)
+        nf_a.fit(df=training_frame(df, backtest, pos_a, input_size, h, scale), val_size=0)
+        val = predict_corrections(nf_a, df, df_arima_val, val_pos, input_size, h, scale)
         val.insert(0, "H", h)
         val_frames.append(val)
         del nf_a
         free_memory()
 
         nf_b = NeuralForecast(models=[factory(h)], freq=info["freq"])
-        nf_b.fit(df=training_frame(df, backtest, pos_b, input_size, h), val_size=0)
-        test = predict_corrections(nf_b, df, df_arima, test_pos, input_size, h)
+        nf_b.fit(df=training_frame(df, backtest, pos_b, input_size, h, scale), val_size=0)
+        test = predict_corrections(nf_b, df, df_arima, test_pos, input_size, h, scale)
         test.insert(0, "H", h)
         test_frames.append(test)
         del nf_b
