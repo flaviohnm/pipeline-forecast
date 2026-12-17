@@ -8,7 +8,7 @@ Todas parten da mesma previsão ARIMA e somam a ela uma correção do N-HiTS tre
 3. Hybrid_ARIMA_NHITS_blocks      : ARIMA + correção por blocos de passos (estilo DIRMO, Ben Taieb et al., 2012)
 4. Hybrid_ARIMA_NHITS_blocks_alpha: ARIMA + alpha(bloco) * correção por blocos
 
-Blocos: com os modelos H = [96, 192, 336, ...], o passo i da janela vem do N-HiTS de menor H_k >= i, isto é,
+Blocos: com os modelos H = [24, 48, 168, ...], o passo i da janela vem do N-HiTS de menor H_k >= i, isto é,
 bloco k = passos (H_{k-1}, H_k]. Não treina nada novo: reaproveita os modelos MIMO já treinados.
 Isto é um DIRMO aninhado, não o DIRMO original (que treinaria uma rede por bloco com saída apenas nos passos
 do bloco); o NeuralForecast só gera previsões contíguas a partir de t+1, então o original não é viável.
