@@ -35,7 +35,7 @@ DATASETS_INFO = {
         "target_column": "OT",
         "date_column": "date",
         "freq": "h",
-        "forecast_horizon": [24, 48, 168, 336, 720],
+        "forecast_horizon": [24, 48, 168, 192, 336, 720],
         "max_horizon": 720,
         "test_size": 2880,
         # 12 meses de treino (protocolo padrão ETT: 12/4/4 meses)
@@ -52,7 +52,7 @@ DATASETS_INFO = {
         "target_column": "OT",
         "date_column": "date",
         "freq": "h",
-        "forecast_horizon": [24, 48, 168, 336, 720],
+        "forecast_horizon": [24, 48, 168, 192, 336, 720],
         "max_horizon": 720,
         "test_size": 2880,
         # 12 meses de treino (protocolo padrão ETT: 12/4/4 meses)
@@ -69,8 +69,8 @@ DATASETS_INFO = {
         "target_column": "OT",
         "date_column": "date",
         "freq": "15min",
-        "forecast_horizon": [24, 48, 96, 288, 672],
-        "max_horizon": 672,
+        "forecast_horizon": [24, 48, 168, 192, 336, 720],
+        "max_horizon": 720,
         "test_size": 2880,
         # 12 meses de treino (protocolo padrão ETT: 12/4/4 meses)
         "train_size": 34560,
@@ -85,8 +85,8 @@ DATASETS_INFO = {
         "target_column": "OT",
         "date_column": "date",
         "freq": "15min",
-        "forecast_horizon": [24, 48, 96, 288, 672],
-        "max_horizon": 672,
+        "forecast_horizon": [24, 48, 168, 192, 336, 720],
+        "max_horizon": 720,
         "test_size": 2880,
         # 12 meses de treino (protocolo padrão ETT: 12/4/4 meses)
         "train_size": 34560,
@@ -101,8 +101,8 @@ DATASETS_INFO = {
         "target_column": "OT",
         "date_column": "date",
         "freq": "h",
-        "forecast_horizon": [24, 48, 168, 336, 720, 960],
-        "max_horizon": 960,
+        "forecast_horizon": [24, 48, 168, 192, 336, 720],
+        "max_horizon": 720,
         "test_size": 2880,
         "val_size": 2160,
         "seasonal_period": 24,
@@ -120,7 +120,7 @@ DATASETS_INFO = {
         # O arquivo usa -9999 como "sem medição" (50 valores no treino); sem tratar, o desvio-padrão do treino
         # passa de ~18 para ~384 e o ARIMA/as redes ajustam sobre outliers.
         "missing_values": [-9999],
-        "forecast_horizon": [24, 48, 168, 336, 720],
+        "forecast_horizon": [24, 48, 168, 192, 336, 720],
         "max_horizon": 720,
         "test_size": 10539,
         "val_size": 5269,
