@@ -120,7 +120,7 @@ No `rolling`, cada modelo grava `{dataset}_{modelo}_rolling.csv` (formato longo:
 
 - **ARIMA / ETS:** ajuste único em treino+val; nas demais origens os parâmetros ficam fixos e só o estado é atualizado.
 - **Prophet:** reajustado em cada origem com os dados até o cutoff.
-- **Redes (MLP, LSTM, N-HiTS, Informer):** um modelo MIMO por comprimento de previsão H (24, 48, 168, 336, 720), cada um treinado uma vez em treino+val com early stopping no bloco de validação; cada origem é prevista a partir do contexto anterior ao cutoff. Saída com coluna `H`.
+- **Redes (MLP, LSTM, N-HiTS, Informer):** um modelo MIMO por comprimento de previsão H (96, 192, 336, 720), cada um treinado uma vez em treino+val com early stopping no bloco de validação; cada origem é prevista a partir do contexto anterior ao cutoff. Saída com coluna `H`.
 - **Híbrido ARIMA + N-HiTS:** resíduos de 1 passo do ARIMA com parâmetros fixos; um N-HiTS por H treinado nos resíduos de treino+val. Antes do teste, `results/metrics/{dataset}_residual_check.csv` mede (no bloco de validação) se o N-HiTS prevê o resíduo melhor que "zero" (`skill > 0`); `skill <= 0` gera alerta ⚠️, pois o híbrido tende a empatar com o ARIMA.
 - **Variantes do híbrido ARIMA + N-HiTS** (seção `hybrid` do config; ver `src/models/hybrid_variants.py`), todas avaliadas no mesmo protocolo e nas mesmas janelas:
   1. `Hybrid_ARIMA_NHITS` – aditivo: ARIMA + N-HiTS(H);

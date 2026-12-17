@@ -71,7 +71,7 @@ hybrid_hstep:
   max_steps: null  # null -> max_steps da rede dos resíduos (NHITS_RES); a rede não tem early stopping
 
 deep_learning:
-  # per_horizon      -> um modelo por comprimento de previsão H (24, 48, 168, 336, 720), como Informer/PatchTST/DLinear
+  # per_horizon      -> um modelo por comprimento de previsão H (96, 192, 336, 720), como Informer/PatchTST/DLinear
   # single_truncated -> um único modelo com H = max_horizon, truncado nos horizontes menores (comportamento antigo)
   strategy: "per_horizon"
   input_size: 336  # lookback em passos (PatchTST/DLinear: 336; Informer escolhe entre 24 e 720 por validação)
