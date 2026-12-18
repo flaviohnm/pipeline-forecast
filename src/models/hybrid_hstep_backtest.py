@@ -111,6 +111,42 @@ def arima_backtest(df, info, fit_frac=0.5, stride=None, n_jobs=-1):
     return cv[["unique_id", "cutoff", "ds", "y", "ARIMA"]]
 
 
+def hstep_backtest_path(config, dataset):
+    """Arquivo do backtest do ARIMA (compartilhado entre a busca HSTEP e o treino final do híbrido)."""
+    out_dir = BASE_DIR / (config.get("results_paths") or {}).get("hybrid_hstep", "results/forecasts/hybrid_hstep/")
+    return out_dir / f"{dataset}_hybrid_hstep_backtest.csv"
+
+
+def load_or_run_backtest(df, info, hstep_cfg, path, n_jobs=-1):
+    """
+    Reaproveita o backtest gravado em `path` se ele tiver exatamente as origens e o horizonte esperados e os mesmos
+    valores reais da série; senão roda o backtest e grava. Evita repetir o AutoARIMA entre a busca e o treino final.
+    """
+    df = df.sort_values("ds").reset_index(drop=True)
+    stride = int(hstep_cfg["stride"] or info["rolling"]["step_size"])
+    origins = backtest_origins(info, hstep_cfg["fit_frac"], stride)
+    path = Path(path)
+    if path.exists():
+        try:
+            bt = pd.read_csv(path, parse_dates=["cutoff", "ds"])
+            expected = pd.to_datetime(df["ds"].iloc[[p - 1 for p in origins]]).to_numpy()
+            cutoffs = np.sort(bt["cutoff"].unique())
+            same_origins = len(cutoffs) == len(expected) and (cutoffs == np.sort(expected)).all()
+            same_h = (bt.groupby("cutoff").size() == info["max_horizon"]).all()
+            merged = bt[["ds", "y"]].merge(df[["ds", "y"]], on="ds", how="left", suffixes=("", "_serie"))
+            same_y = np.allclose(merged["y"].to_numpy(float), merged["y_serie"].to_numpy(float), equal_nan=False)
+            if same_origins and same_h and same_y:
+                print(f"   > Backtest do ARIMA reaproveitado de {path.name} ({len(cutoffs)} origens)")
+                return bt
+            print(f"   > {path.name} não confere com a configuração atual: refazendo o backtest")
+        except Exception as exc:
+            print(f"   > {path.name} ilegível ({exc}): refazendo o backtest")
+    bt = arima_backtest(df, info, hstep_cfg["fit_frac"], hstep_cfg["stride"], n_jobs=n_jobs)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    bt.to_csv(path, index=False)
+    return bt
+
+
 # ----------------------------------------------------------------------------
 # Montagem dos dados da rede
 # ----------------------------------------------------------------------------
@@ -179,19 +215,40 @@ def positions_for_horizon(backtest_positions, boundary, h):
     return [p for p in backtest_positions if p + h <= boundary]
 
 
-def hstep_nhits(h, config, input_size, dataset, max_steps=None):
-    """N-HiTS com a exógena `path`, sem scaler e sem early stopping (não há validação interna)."""
-    from src.models.deep_profile import build_nhits
-
-    overrides = {
+def hstep_overrides(input_size):
+    """Ajustes fixos da rede do erro h: exógena `path`, sem scaler e sem early stopping (não há validação interna)."""
+    return {
         "futr_exog_list": [EXOG_NAME],
         "scaler_type": None,
         "early_stop_patience_steps": -1,
-        "input_size": input_size,
+        "input_size": int(input_size),
     }
-    if max_steps:
+
+
+def hstep_tuned_key(config, dataset, h):
+    """Hiperparâmetros da rede do erro h: os da própria busca (HSTEP) ou, na falta, os da rede dos resíduos (NHITS_RES)."""
+    from src.models.deep_profile import load_tuned
+
+    return "HSTEP" if load_tuned(config, dataset, "HSTEP", h) else "NHITS_RES"
+
+
+def hstep_input_size(config, dataset, h, default):
+    """input_size da rede do erro h para o horizonte h (busca HSTEP, senão NHITS_RES, senão `default`)."""
+    from src.models.deep_profile import tuned_input_size
+
+    return tuned_input_size(config, dataset, hstep_tuned_key(config, dataset, h), default, horizon=h)
+
+
+def hstep_nhits(h, config, input_size, dataset, max_steps=None):
+    """N-HiTS com a exógena `path`, sem scaler e sem early stopping. `max_steps` do YAML só vale sem busca HSTEP
+    (com ela, o max_steps escolhido na validação tem prioridade)."""
+    from src.models.deep_profile import build_nhits
+
+    key = hstep_tuned_key(config, dataset, h) if dataset else "NHITS_RES"
+    overrides = hstep_overrides(input_size)
+    if max_steps and key != "HSTEP":
         overrides["max_steps"] = int(max_steps)
-    return build_nhits(h, config, input_size, dataset=dataset, overrides=overrides)
+    return build_nhits(h, config, input_size, dataset=dataset, tuned_key=key, overrides=overrides)
 
 
 def predict_corrections(nf, df, forecasts, positions, input_size, h, scale=(0.0, 1.0)):
@@ -215,6 +272,7 @@ def hybrid_hstep_rolling(df, info, config, dataset, df_arima, df_arima_val, back
                         alpha_step=0.05, model_factory=None):
     """
     Retorna (previsões do teste com H, tabela de alpha). `model_factory(h)` devolve o N-HiTS (injetável nos testes).
+    `input_size`: um inteiro para todos os H ou um dict {H: input_size} (busca por horizonte).
     """
     from neuralforecast import NeuralForecast
 
@@ -229,10 +287,12 @@ def hybrid_hstep_rolling(df, info, config, dataset, df_arima, df_arima_val, back
     train_end = info["train_size"]
     val_end = train_end + info["rolling"]["val_size"]
     scale = train_scale(df, train_end)
-    factory = model_factory or (lambda h: hstep_nhits(h, config, input_size, dataset, hstep_cfg["max_steps"]))
+    sizes = {int(h): int(input_size[h] if isinstance(input_size, dict) else input_size) for h in horizons}
+    factory = model_factory or (lambda h: hstep_nhits(h, config, sizes[h], dataset, hstep_cfg["max_steps"]))
 
     val_frames, test_frames = [], []
     for h in horizons:
+        input_size = sizes[int(h)]
         pos_a = positions_for_horizon(bt_pos, train_end, h)
         pos_b = positions_for_horizon(bt_pos, val_end, h)
         if len(pos_a) < 2 or len(pos_b) < 2:
@@ -288,7 +348,7 @@ class HybridHstepBacktestTrainer:
         self.hybrid_cfg = load_hybrid_config(self.config)
 
     def run(self):
-        from src.models.deep_profile import load_deep_config, model_horizons, tuned_input_size
+        from src.models.deep_profile import load_deep_config, model_horizons
         from src.utils.compute import describe_compute
 
         print("\n🧬 Iniciando Treinamento: Híbrido ARIMA–N-HiTS com correção do erro de h passos")
@@ -314,13 +374,14 @@ class HybridHstepBacktestTrainer:
             df_arima = pd.read_csv(arima_file, parse_dates=["cutoff", "ds"])
             df_arima_val = pd.read_csv(val_file, parse_dates=["cutoff", "ds"])
 
-            input_size = tuned_input_size(self.config, name, "NHITS_RES", residual_input_sizes(self.hybrid_cfg, deep_cfg)[0])
             horizons = model_horizons(info, deep_cfg)
-            print(f"   > input_size={input_size} | H={horizons} | fit_frac={self.hstep_cfg['fit_frac']}")
+            default_size = residual_input_sizes(self.hybrid_cfg, deep_cfg)[0]
+            input_size = {h: hstep_input_size(self.config, name, h, default_size) for h in horizons}
+            keys = {h: hstep_tuned_key(self.config, name, h) for h in horizons}
+            print(f"   > input_size por H={input_size} | hiperparâmetros de {keys} | fit_frac={self.hstep_cfg['fit_frac']}")
 
-            backtest = arima_backtest(df, info, self.hstep_cfg["fit_frac"], self.hstep_cfg["stride"])
             self.out_dir.mkdir(parents=True, exist_ok=True)
-            backtest.to_csv(self.out_dir / f"{name}_hybrid_hstep_backtest.csv", index=False)
+            backtest = load_or_run_backtest(df, info, self.hstep_cfg, hstep_backtest_path(self.config, name))
             print(f"   > Backtest do ARIMA: {backtest['cutoff'].nunique()} origens fora da amostra")
 
             out, table = hybrid_hstep_rolling(

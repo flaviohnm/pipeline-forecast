@@ -3,9 +3,26 @@
 # ==============================================================================
 # PREVENÇÃO DE SUSPENSÃO (Cross-Platform)
 # ==============================================================================
+# O systemd-inhibit às vezes falha sozinho ("Failed to inhibit: ... disconnected from message bus") e devolve erro
+# SEM rodar o comando: a etapa aparecia como falha sem ter rodado (HPO_LSTM_ETTh1 em 17/12/2026). inhibit_run detecta
+# isso com um arquivo-marca criado só quando o comando começa e, nesse caso, roda o comando sem a trava de suspensão.
+inhibit_run() {
+    local marker
+    marker=$(mktemp -u "${TMPDIR:-/tmp}/pf_inhibit.XXXXXX")
+    systemd-inhibit --why="pipeline-forecast" bash -c 'touch "$0"; exec "$@"' "$marker" "$@"
+    local status=$?
+    if [ ! -e "$marker" ]; then
+        echo "⚠️ systemd-inhibit falhou (código $status); rodando sem impedir a suspensão."
+        "$@"
+        status=$?
+    fi
+    rm -f "$marker"
+    return $status
+}
+
 INHIBIT_CMD=""
 if command -v systemd-inhibit &> /dev/null; then
-    INHIBIT_CMD="systemd-inhibit "
+    INHIBIT_CMD="inhibit_run "
 fi
 
 # ==============================================================================
@@ -157,18 +174,21 @@ run_dataset_pipeline() {
 
     # Otimização de hiperparâmetros (Optuna, hpo.enabled no YAML): um processo por rede, só no bloco de validação.
     # A rede dos resíduos precisa do ARIMA do mesmo dataset; os treinos finais só rodam se a busca do modelo concluiu.
-    local m hpo_res_dep="" hpo_dep
+    local m hpo_res_dep="" hpo_hstep_dep="" hpo_dep
     if [ "$HPO_ON" = "1" ]; then
         for m in MLP LSTM NHITS Informer; do
             run_step "HPO_${m}${S}" "$(py_dataset "$ds" src/models/hpo.py --models "$m")"
         done
         run_step "HPO_NHITS_RES${S}" "$(py_dataset "$ds" src/models/hpo.py --models NHITS_RES)" "ARIMA_Baseline${S}"
         hpo_res_dep="HPO_NHITS_RES${S}"
+        # Rede do híbrido erro h: busca própria (backtest do ARIMA reaproveitado depois pelo treino final do híbrido)
+        run_step "HPO_HSTEP${S}" "$(py_dataset "$ds" src/models/hpo.py --models HSTEP)" "ARIMA_Baseline${S}"
+        hpo_hstep_dep="HPO_HSTEP${S}"
     fi
 
     run_step "NHiTS_Treino_Residuos${S}" "$(py_dataset "$ds" src/models/nhits_residual.py)" "ARIMA_Baseline${S}" $hpo_res_dep
     run_step "Hibrido_ARIMA_NHiTS${S}" "$(py_dataset "$ds" src/models/hybrid_combiner.py)" "ARIMA_Baseline${S}" "NHiTS_Treino_Residuos${S}"
-    run_step "Hibrido_ARIMA_NHiTS_Hstep${S}" "$(py_dataset "$ds" src/models/hybrid_hstep_backtest.py)" "ARIMA_Baseline${S}" $hpo_res_dep
+    run_step "Hibrido_ARIMA_NHiTS_Hstep${S}" "$(py_dataset "$ds" src/models/hybrid_hstep_backtest.py)" "ARIMA_Baseline${S}" $hpo_res_dep $hpo_hstep_dep
     run_step "Hibrido_Prophet_NHiTS${S}" "$(py_dataset "$ds" src/models/hybrid_prophet_nhits.py)" $hpo_res_dep
     # Cada rede roda em um processo próprio: uma falha (ex.: falta de memória) não leva as outras junto
     for m in MLP LSTM NHITS Informer; do
@@ -246,44 +266,46 @@ executar_opcao() {
     case $OPCAO in
         # --- Execução completa ---
         0) run_full_pipeline ;;
-        # --- Ingestão ---
+        # --- 1. Ingestão ---
         1) run_and_time "Ingestao_de_Dados" "${INHIBIT_CMD}poetry run python src/ingestion/download_dataset.py" ;;
         2) run_and_time "Verificacao_Previa" "poetry run python src/ingestion/preflight.py" ;;
-        # --- Modelos estatísticos (Naive e Naive sazonal são calculados na avaliação) ---
+        # --- 2. Modelos estatísticos (Naive e Naive sazonal são calculados na avaliação) ---
         3) run_and_time "ARIMA_Baseline" "${INHIBIT_CMD}poetry run python src/models/arima_baseline.py" ;;
         4) run_and_time "AutoETS_Baseline" "${INHIBIT_CMD}poetry run python src/models/ets_baseline.py" ;;
         5) run_and_time "Prophet_Baseline" "${INHIBIT_CMD}poetry run python src/models/prophet_baseline.py" ;;
-        # --- Modelos híbridos ---
-        6) run_and_time "NHiTS_Treino_Residuos" "${INHIBIT_CMD}poetry run python src/models/nhits_residual.py" ;;
-        7) run_and_time "Hibrido_ARIMA_NHiTS" "${INHIBIT_CMD}poetry run python src/models/hybrid_combiner.py" ;;
-        8) run_and_time "Hibrido_ARIMA_NHiTS_Hstep" "${INHIBIT_CMD}poetry run python src/models/hybrid_hstep_backtest.py" ;;
-        9) run_and_time "Hibrido_Prophet_NHiTS" "${INHIBIT_CMD}poetry run python src/models/hybrid_prophet_nhits.py" ;;
-        # --- Modelos neurais ---
-        10) run_and_time "Diagnostico_GPU_CPU" "poetry run python src/utils/compute.py" ;;
-        11)
-            # Busca de hiperparâmetros de todas as redes (rede dos resíduos exige o ARIMA já rodado), um processo por modelo
+        # --- 3. Otimização de hiperparâmetros (antes dos híbridos e das redes, como no pipeline completo) ---
+        6) run_and_time "Diagnostico_GPU_CPU" "poetry run python src/utils/compute.py" ;;
+        7)
+            # Busca de hiperparâmetros de todas as redes (NHITS_RES e HSTEP exigem o ARIMA já rodado), um processo por modelo
             local k
-            for k in MLP LSTM NHITS Informer NHITS_RES; do
+            for k in MLP LSTM NHITS Informer NHITS_RES HSTEP; do
                 run_and_time "HPO_${k}" "${INHIBIT_CMD}poetry run python src/models/hpo.py --models ${k}"
             done
             ;;
-        12)
+        8) run_and_time "Relatorio_HPO" "poetry run python src/models/hpo.py --report" ;;
+        # --- 4. Modelos híbridos ---
+        9) run_and_time "NHiTS_Treino_Residuos" "${INHIBIT_CMD}poetry run python src/models/nhits_residual.py" ;;
+        10) run_and_time "Hibrido_ARIMA_NHiTS" "${INHIBIT_CMD}poetry run python src/models/hybrid_combiner.py" ;;
+        11) run_and_time "Hibrido_ARIMA_NHiTS_Hstep" "${INHIBIT_CMD}poetry run python src/models/hybrid_hstep_backtest.py" ;;
+        12) run_and_time "Hibrido_Prophet_NHiTS" "${INHIBIT_CMD}poetry run python src/models/hybrid_prophet_nhits.py" ;;
+        # --- 5. Modelos neurais ---
+        13)
             # Todas as redes, cada uma em um processo próprio (um modelo que falha não impede os outros)
             local m
             for m in MLP LSTM NHITS Informer; do
                 run_and_time "Deep_${m}" "${INHIBIT_CMD}poetry run python src/models/deep_baselines.py --models ${m}"
             done
             ;;
-        13) run_and_time "Deep_MLP" "${INHIBIT_CMD}poetry run python src/models/deep_baselines.py --models MLP" ;;
-        14) run_and_time "Deep_LSTM" "${INHIBIT_CMD}poetry run python src/models/deep_baselines.py --models LSTM" ;;
-        15) run_and_time "Deep_NHITS" "${INHIBIT_CMD}poetry run python src/models/deep_baselines.py --models NHITS" ;;
-        16) run_and_time "Deep_Informer" "${INHIBIT_CMD}poetry run python src/models/deep_baselines.py --models Informer" ;;
-        17) run_and_time "Deep_Informer_retomada" "${INHIBIT_CMD}poetry run python src/models/deep_baselines.py --models Informer --resume" ;;
-        # --- Avaliação e resultados ---
-        18) run_and_time "Avaliacao_de_Metricas" "${INHIBIT_CMD}poetry run python src/metrics/evaluate_metrics.py" ;;
-        19) run_and_time "Geracao_de_Graficos" "${INHIBIT_CMD}poetry run python src/visualization/plot_results.py" ;;
-        20) run_and_time "Conferencia_Final" "poetry run python src/metrics/check_outputs.py" ;;
-        21) run_and_time "Figura_Fluxo_Experimental" "poetry run python src/visualization/fig_fluxo_experimental.py" ;;
+        14) run_and_time "Deep_MLP" "${INHIBIT_CMD}poetry run python src/models/deep_baselines.py --models MLP" ;;
+        15) run_and_time "Deep_LSTM" "${INHIBIT_CMD}poetry run python src/models/deep_baselines.py --models LSTM" ;;
+        16) run_and_time "Deep_NHITS" "${INHIBIT_CMD}poetry run python src/models/deep_baselines.py --models NHITS" ;;
+        17) run_and_time "Deep_Informer" "${INHIBIT_CMD}poetry run python src/models/deep_baselines.py --models Informer" ;;
+        18) run_and_time "Deep_Informer_retomada" "${INHIBIT_CMD}poetry run python src/models/deep_baselines.py --models Informer --resume" ;;
+        # --- 6. Avaliação e resultados ---
+        19) run_and_time "Avaliacao_de_Metricas" "${INHIBIT_CMD}poetry run python src/metrics/evaluate_metrics.py" ;;
+        20) run_and_time "Geracao_de_Graficos" "${INHIBIT_CMD}poetry run python src/visualization/plot_results.py" ;;
+        21) run_and_time "Conferencia_Final" "poetry run python src/metrics/check_outputs.py" ;;
+        22) run_and_time "Figura_Fluxo_Experimental" "poetry run python src/visualization/plot_results.py --fluxo" ;;
         *)
             echo "❌ Opção inválida."
             return 1
@@ -332,30 +354,33 @@ while true; do
     echo "  [2]  🔎 Verificação prévia dos dados (íntegros e cabem no protocolo?)"
     echo ""
     echo "━━ 2. MODELOS ESTATÍSTICOS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo "       (Naive e Naive sazonal são calculados na avaliação, opção 18)"
-    echo "  [3]  📈 ARIMA Baseline (gera os resíduos dos híbridos)"
+    echo "       (Naive e Naive sazonal são calculados na avaliação, opção 19)"
+    echo "  [3]  📈 ARIMA Baseline (gera os resíduos e o ARIMA de validação dos híbridos)"
     echo "  [4]  📉 ETS Baseline"
     echo "  [5]  🔮 Prophet Baseline"
     echo ""
-    echo "━━ 3. MODELOS HÍBRIDOS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo "       (com hpo.enabled no YAML, rode a opção 11 antes dos híbridos 6–9)"
-    echo "  [6]  🧠 N-HiTS sobre os resíduos do ARIMA (exige 3)"
-    echo "  [7]  🔗 Híbrido ARIMA + N-HiTS (exige 3 e 6)"
-    echo "  [8]  🧪 Híbrido ARIMA–N-HiTS com correção do erro de h passos (exige 3)"
-    echo "  [9]  🧬 Híbrido Prophet + N-HiTS"
+    echo "━━ 3. OTIMIZAÇÃO DE HIPERPARÂMETROS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "       (com hpo.enabled no YAML, rode a 7 antes dos híbridos e das redes)"
+    echo "  [6]  🖥️  Diagnóstico: GPU ou CPU? (dispositivo que as redes vão usar)"
+    echo "  [7]  🔧 Otimização de hiperparâmetros das redes (Optuna; NHITS_RES e HSTEP exigem 3)"
+    echo "  [8]  🔬 Relatório da HPO: importância dos parâmetros e gráficos (exige 7)"
     echo ""
-    echo "━━ 4. MODELOS NEURAIS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo "  [10] 🖥️  Diagnóstico: GPU ou CPU? (dispositivo que as redes vão usar)"
-    echo "  [11] 🔧 Otimização de hiperparâmetros das redes (Optuna; NHITS_RES exige 3)"
-    echo "  [12] 🤖 Deep Learning Baselines Puras (todas, uma por processo)"
-    echo "  [13] 🤖   só MLP   | [14] só LSTM | [15] só N-HiTS | [16] só Informer"
-    echo "  [17] ♻️    Retomar Informer (pula os H já concluídos)"
+    echo "━━ 4. MODELOS HÍBRIDOS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "  [9]  🧠 N-HiTS sobre os resíduos do ARIMA (exige 3)"
+    echo "  [10] 🔗 Híbrido ARIMA + N-HiTS (exige 3 e 9)"
+    echo "  [11] 🧪 Híbrido ARIMA–N-HiTS com correção do erro de h passos (exige 3)"
+    echo "  [12] 🧬 Híbrido Prophet + N-HiTS"
     echo ""
-    echo "━━ 5. AVALIAÇÃO E RESULTADOS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo "  [18] 📊 Avaliar Métricas (Benchmarking, Naive e testes estatísticos)"
-    echo "  [19] 🎨 Gerar Gráficos e Visualizações (exige 18)"
-    echo "  [20] ✅ Conferência final (falta algum modelo?)"
-    echo "  [21] 🗺️  Figura 1 da dissertação: fluxo do protocolo (results/figures/)"
+    echo "━━ 5. MODELOS NEURAIS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "  [13] 🤖 Deep Learning Baselines Puras (todas, uma por processo)"
+    echo "  [14] 🤖   só MLP   | [15] só LSTM | [16] só N-HiTS | [17] só Informer"
+    echo "  [18] ♻️    Retomar Informer (pula os H já concluídos)"
+    echo ""
+    echo "━━ 6. AVALIAÇÃO E RESULTADOS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "  [19] 📊 Avaliar Métricas (Benchmarking, Naive e testes estatísticos)"
+    echo "  [20] 🎨 Gerar Gráficos e Visualizações (exige 19)"
+    echo "  [21] ✅ Conferência final (falta algum modelo?)"
+    echo "  [22] 🗺️  Figura 1 da dissertação: fluxo do protocolo (results/figures/)"
     echo "----------------------------------------------------------------------"
     echo "  [S/s] Sair do Orquestrador"
     echo ""

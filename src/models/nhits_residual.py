@@ -131,10 +131,15 @@ class HybridNHITSTrainer:
         df_res = residuals_on_full_dates(df_res, df_full)
 
         horizons = model_horizons(info, self.deep_cfg)
-        sizes = residual_input_sizes(self.hybrid_cfg, self.deep_cfg)
-        if load_tuned(self.config, name, "NHITS_RES"):
-            # janela e demais hiperparâmetros vêm da busca (hpo.py); a grade manual de janelas deixa de valer
-            sizes = [tuned_input_size(self.config, name, "NHITS_RES", sizes[0])]
+        grid = residual_input_sizes(self.hybrid_cfg, self.deep_cfg)
+
+        def sizes_for(h):
+            # janela e demais hiperparâmetros vêm da busca (hpo.py), por H quando houver; a grade manual deixa de valer
+            if load_tuned(self.config, name, "NHITS_RES", h):
+                return [tuned_input_size(self.config, name, "NHITS_RES", grid[0], horizon=h)]
+            return grid
+
+        sizes = sorted({s for h in horizons for s in sizes_for(h)})
         val_origins = validation_origins(info, len(df_full))
         arima_val_file = BASE_DIR / self.config["results_paths"]["arima"] / f"{name}_arima_val_rolling.csv"
         df_arima_val = pd.read_csv(arima_val_file, parse_dates=["cutoff", "ds"]) if arima_val_file.exists() else None
@@ -151,7 +156,7 @@ class HybridNHITSTrainer:
         per_h, per_h_val, checks = [], [], []
         for h in horizons:
             best = None
-            for input_size in sizes:
+            for input_size in sizes_for(h):
                 model = build_nhits(h, self.config, input_size, dataset=name)
                 print(f"\n🚀 N-HiTS dos resíduos (rolling) H={h}, input_size={input_size}...")
                 held = {}
@@ -166,7 +171,7 @@ class HybridNHITSTrainer:
                     score = best_val_mse(df_arima_val, held["val"], self.hybrid_cfg["alpha"]["grid_step"])
                 else:
                     score = held["check"].get("mse_nhits", np.inf)
-                if len(sizes) > 1:
+                if len(sizes_for(h)) > 1:
                     print(f"   > input_size={input_size}: MSE de validação = {score:.6f}")
                 if best is None or score < best[0]:
                     best = (score, input_size, forecasts, held)

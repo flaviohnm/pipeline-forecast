@@ -109,7 +109,7 @@ class DLBaselinesTrainer:
         no arquivo são pulados (use só se a configuração não mudou desde a execução interrompida).
         """
         horizons = model_horizons(info, self.deep_cfg)
-        input_size = tuned_input_size(self.config, name, model_name, int(self.deep_cfg["input_size"]))
+        default_size = int(self.deep_cfg["input_size"])
         out_file = self.deep_file(name, model_name)
 
         per_h = []
@@ -122,7 +122,9 @@ class DLBaselinesTrainer:
         for h in horizons:
             if h in done_h:
                 continue
-            print(f"\n🚀 Treinando (rolling) H={h}: {model_name}...")
+            # com a busca por horizonte, cada H tem a sua janela de contexto (arquivo *_H{H}_best.json)
+            input_size = tuned_input_size(self.config, name, model_name, default_size, horizon=h)
+            print(f"\n🚀 Treinando (rolling) H={h}: {model_name} (input_size={input_size})...")
             model_instance = self.build_models(h, input_size, names=[model_name], dataset=name)[model_name]
             df_model = fit_predict_rolling(model_name, model_instance, df, info, input_size, horizon=h)
             df_model.insert(1, "H", h)

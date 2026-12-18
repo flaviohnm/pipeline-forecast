@@ -39,10 +39,13 @@ def hybrid_prophet_rolling(df, info, nhits_models, input_size):
     `nhits_models`: um modelo único (comprimento = max_horizon, sem coluna H na saída) ou um dict
     {H: modelo} com um N-HiTS por comprimento de previsão (a saída ganha a coluna H). O Prophet de cada
     origem é ajustado uma vez e reaproveitado por todos os H.
+    `input_size`: inteiro (todos os H) ou dict {H: input_size} (busca de hiperparâmetros por horizonte).
     Retorna unique_id, [H,] cutoff, ds, Prophet_component, NHITS_component, Hybrid_Prophet_NHITS.
     """
     single = not isinstance(nhits_models, dict)
     models = {info["max_horizon"]: nhits_models} if single else dict(nhits_models)
+    sizes = {h: int(input_size[h] if isinstance(input_size, dict) else input_size) for h in models}
+    input_size = max(sizes.values())
 
     df = df.sort_values("ds").reset_index(drop=True)
     origins = get_rolling_origins(info, len(df))
@@ -74,7 +77,7 @@ def hybrid_prophet_rolling(df, info, nhits_models, input_size):
         prophet_future = prophet_model.predict(future).sort_values("ds")
 
         for h, nf in fitted.items():
-            nhits_future = nf.predict(df=context_res).reset_index().sort_values("ds")
+            nhits_future = nf.predict(df=context_res.tail(sizes[h])).reset_index().sort_values("ds")
             prophet_h = prophet_future.head(h)
             if len(nhits_future) != h or not (prophet_h["ds"].to_numpy() == nhits_future["ds"].to_numpy()).all():
                 raise ValueError(f"Datas do Prophet e do N-HiTS (H={h}) divergem na origem após {train_df['ds'].iloc[-1]}.")
@@ -151,11 +154,11 @@ class HybridProphetNHITSTrainer:
                 # A grade de candidatos não é usada aqui (um único valor): usa-se o primeiro.
                 input_size = residual_input_sizes(self.hybrid_cfg, self.deep_cfg)[0]
                 # Com HPO, usa os hiperparâmetros da rede dos resíduos (NHITS_RES, buscados nos resíduos do ARIMA)
-                input_size = tuned_input_size(self.config, name, "NHITS_RES", input_size)
-                print(f"   > Janela dos resíduos (input_size): {input_size}")
                 horizons = model_horizons(info, self.deep_cfg)
+                input_size = {h: tuned_input_size(self.config, name, "NHITS_RES", input_size, horizon=h) for h in horizons}
+                print(f"   > Janela dos resíduos (input_size) por H: {input_size}")
                 print(f"   > Estratégia {self.deep_cfg['strategy']}: um N-HiTS por H = {horizons}")
-                nhits_models = {h: build_nhits(h, self.config, input_size, dataset=name) for h in horizons}
+                nhits_models = {h: build_nhits(h, self.config, input_size[h], dataset=name) for h in horizons}
                 df_rolling = hybrid_prophet_rolling(df, info, nhits_models, input_size)
                 out_file = self.forecast_dir / f"{name}_hybrid_prophet_rolling.csv"
                 df_rolling.to_csv(out_file, index=False)

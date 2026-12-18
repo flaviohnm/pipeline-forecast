@@ -67,22 +67,47 @@ DEFAULT_DEEP_CONFIG = {
 
 
 # Otimização de hiperparâmetros (src/models/hpo.py). A seção `hpo` do main_config.yaml sobrescreve estes padrões.
-#   enabled ........ roda a etapa de busca no pipeline completo e a conferência final exige os arquivos *_best.json
-#   use_tuned ...... os treinos finais usam os hiperparâmetros encontrados, se o arquivo do dataset existir
-#   n_trials ....... tentativas por (dataset, modelo); n_trials_by_model sobrescreve por modelo
-#   tuning_horizon . horizonte H usado na busca (null -> o do meio da lista de horizontes do dataset)
-#   trial_max_steps  limite de max_steps só durante a busca (null -> o mesmo do treino final)
+#   enabled ............... roda a etapa de busca no pipeline completo e a conferência final exige os arquivos *_best.json
+#   use_tuned ............. os treinos finais usam os hiperparâmetros encontrados, se o arquivo do dataset existir
+#   n_trials .............. tentativas por estudo; n_trials_by_model sobrescreve por modelo
+#   horizon_mode .......... per_horizon (um estudo por H, arquivo *_H{H}_best.json), mean (um estudo cujo critério é a
+#                           média, sobre `mean_horizons`, do MSE de cada H relativo ao da referência) ou single (um H só,
+#                           `tuning_horizon`, comportamento antigo); horizon_mode_by_model sobrescreve por modelo
+#   mean_horizons ......... H do modo mean (null -> o menor, o do meio e o maior da lista do dataset)
+#   tuning_horizon ........ H do modo single (null -> o do meio da lista)
+#   val_step_by_freq ...... passo entre as origens das janelas de VALIDAÇÃO por frequência (null ou freq ausente ->
+#                           rolling.step_size do teste). Avaliar uma janela a mais custa uma previsão, não um treino.
+#   sampler ............... TPE: multivariate, group e n_startup_trials (null -> max(5, n_trials // 4))
+#   reeval ................ reavalia as top_k tentativas e a referência com as sementes extras; vence a menor média
+#   min_improvement_pct ... a configuração otimizada só substitui a referência se a superar por esta margem (média)
+#   max_valid_value ....... tentativa com MSE normalizado acima disso é marcada como falha (explosão numérica)
+#   nhits_res_criterion ... additive (MSE do híbrido com alpha = 1: mede a própria rede) ou best_alpha (antigo)
+#   space_version ......... entra no nome do estudo: mudar o espaço de busca nunca reaproveita tentativas antigas
+#   trial_max_steps ....... limite de max_steps só durante a busca (null -> o mesmo do treino final)
 DEFAULT_HPO_CONFIG = {
     "enabled": False,
     "use_tuned": True,
-    "n_trials": 20,
-    "n_trials_by_model": {"Informer": 8},
+    "n_trials": 40,
+    "n_trials_by_model": {"Informer": 20, "HSTEP": 25},
     "timeout_minutes": None,
+    "horizon_mode": "per_horizon",
+    "horizon_mode_by_model": {"Informer": "mean"},
+    "mean_horizons": None,
     "tuning_horizon": None,
+    "val_step_by_freq": {"h": 24, "15min": 96, "10min": 144},
+    "sampler": {"multivariate": True, "group": True, "n_startup_trials": None},
+    "reeval": {"top_k": 3, "seeds": [1, 2]},
+    "min_improvement_pct": 1.0,
+    "max_valid_value": 100.0,
+    "nhits_res_criterion": "additive",
+    "space_version": "v2",
     "trial_max_steps": None,
     "results_dir": "results/hpo/",
 }
-HPO_MODEL_KEYS = ("MLP", "LSTM", "NHITS", "Informer", "NHITS_RES")  # NHITS_RES = N-HiTS dos resíduos (híbridos)
+# NHITS_RES = N-HiTS dos resíduos (híbridos aditivos e Prophet); HSTEP = rede do híbrido com correção do erro de h passos
+HPO_MODEL_KEYS = ("MLP", "LSTM", "NHITS", "Informer", "NHITS_RES", "HSTEP")
+HORIZON_MODES = ("per_horizon", "mean", "single")
+NHITS_RES_CRITERIA = ("additive", "best_alpha")
 
 
 def load_hpo_config(config=None):
@@ -95,38 +120,58 @@ def load_hpo_config(config=None):
             cfg[key] = value
     if int(cfg["n_trials"]) <= 0:
         raise ValueError("hpo.n_trials deve ser positivo.")
-    unknown = set(cfg["n_trials_by_model"]) - set(HPO_MODEL_KEYS)
-    if unknown:
-        raise ValueError(f"hpo.n_trials_by_model tem modelos desconhecidos: {sorted(unknown)}. Use {HPO_MODEL_KEYS}.")
+    for field in ("n_trials_by_model", "horizon_mode_by_model"):
+        unknown = set(cfg[field] or {}) - set(HPO_MODEL_KEYS)
+        if unknown:
+            raise ValueError(f"hpo.{field} tem modelos desconhecidos: {sorted(unknown)}. Use {HPO_MODEL_KEYS}.")
+    modes = [cfg["horizon_mode"], *(cfg["horizon_mode_by_model"] or {}).values()]
+    if any(m not in HORIZON_MODES for m in modes):
+        raise ValueError(f"hpo.horizon_mode inválido em {modes}. Use um de {HORIZON_MODES}.")
+    if cfg["nhits_res_criterion"] not in NHITS_RES_CRITERIA:
+        raise ValueError(f"hpo.nhits_res_criterion inválido: {cfg['nhits_res_criterion']}. Use um de {NHITS_RES_CRITERIA}.")
     return cfg
+
+
+def hpo_horizon_mode(hpo_cfg, key):
+    """Modo de horizonte da busca de um modelo (horizon_mode_by_model tem prioridade)."""
+    return (hpo_cfg.get("horizon_mode_by_model") or {}).get(key, hpo_cfg["horizon_mode"])
 
 
 def hpo_dir(config=None):
     return BASE_DIR / load_hpo_config(config)["results_dir"]
 
 
-def hpo_best_path(config, dataset, key):
-    return hpo_dir(config) / f"{dataset}_{key}_best.json"
+def hpo_best_path(config, dataset, key, horizon=None):
+    """{dataset}_{key}_best.json (modos mean/single) ou {dataset}_{key}_H{H}_best.json (modo per_horizon)."""
+    suffix = f"_H{int(horizon)}" if horizon is not None else ""
+    return hpo_dir(config) / f"{dataset}_{key}{suffix}_best.json"
 
 
-def load_tuned(config, dataset, key):
+def tuned_file(config, dataset, key, horizon=None):
+    """Arquivo de hiperparâmetros otimizados que vale para (dataset, modelo, H): o do H, se existir; senão o geral."""
+    candidates = ([hpo_best_path(config, dataset, key, horizon)] if horizon is not None else []) + [hpo_best_path(config, dataset, key)]
+    return next((p for p in candidates if p.exists()), None)
+
+
+def load_tuned(config, dataset, key, horizon=None):
     """
-    Hiperparâmetros otimizados de (dataset, modelo) lidos de {dataset}_{key}_best.json, ou None se `hpo.use_tuned`
-    estiver desligado, não houver dataset ou o arquivo não existir. Retorna o dict gravado pelo hpo.py
-    (`params` = kwargs do modelo, incluindo `input_size`).
+    Hiperparâmetros otimizados de (dataset, modelo[, H]) lidos do *_best.json, ou None se `hpo.use_tuned`
+    estiver desligado, não houver dataset ou o arquivo não existir. Com `horizon`, o arquivo do H (busca por
+    horizonte) tem prioridade sobre o geral. Retorna o dict gravado pelo hpo.py (`params` = kwargs do modelo,
+    incluindo `input_size`).
     """
     if not dataset or not load_hpo_config(config)["use_tuned"]:
         return None
-    path = hpo_best_path(config, dataset, key)
-    if not path.exists():
+    path = tuned_file(config, dataset, key, horizon)
+    if path is None:
         return None
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
 
 
-def tuned_input_size(config, dataset, key, default):
-    """input_size otimizado de (dataset, modelo) se houver; senão `default`."""
-    tuned = load_tuned(config, dataset, key)
+def tuned_input_size(config, dataset, key, default, horizon=None):
+    """input_size otimizado de (dataset, modelo[, H]) se houver; senão `default`."""
+    tuned = load_tuned(config, dataset, key, horizon)
     return int(tuned["params"]["input_size"]) if tuned and "input_size" in tuned["params"] else default
 
 
@@ -212,7 +257,7 @@ def build_models(horizon, config=None, input_size=None, names=None, extra_kwargs
     for name in names:
         params = _merge(cfg["common"], cfg["models"].get(name, {}))
         model_input_size = input_size
-        tuned = load_tuned(config, dataset, (tuned_keys or {}).get(name, name))
+        tuned = load_tuned(config, dataset, (tuned_keys or {}).get(name, name), horizon)
         if tuned:
             tuned_params = dict(tuned["params"])
             model_input_size = int(tuned_params.pop("input_size", model_input_size))

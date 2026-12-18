@@ -105,10 +105,30 @@ deep_learning:
 hpo:
   enabled: true  # roda a etapa HPO_* no pipeline completo e exige results/hpo/*_best.json na conferência final
   use_tuned: true  # os treinos finais usam os hiperparâmetros encontrados (se o arquivo do dataset existir)
-  n_trials: 20  # tentativas por (dataset, modelo); a 1ª é sempre a configuração atual do projeto (referência)
-  n_trials_by_model:  # o Informer é bem mais caro: orçamento menor, declarado aqui
-    Informer: 8
-  timeout_minutes: null  # limite de tempo por busca (null = sem limite)
-  tuning_horizon: null  # H usado na busca; null -> o horizonte do meio da lista do dataset
+  n_trials: 40  # tentativas por estudo; a 1ª é sempre a configuração atual do projeto (referência)
+  n_trials_by_model:  # Informer (caro) e HSTEP (rede do híbrido erro h, sem early stopping): orçamento menor, declarado aqui
+    Informer: 20
+    HSTEP: 25
+  timeout_minutes: null  # limite de tempo por estudo (null = sem limite)
+  # Horizonte da busca: per_horizon = um estudo por H (como os treinos finais, um modelo por H);
+  # mean = um estudo com a média, sobre mean_horizons, de MSE(H)/MSE_referência(H); single = um H só (tuning_horizon)
+  horizon_mode: "per_horizon"
+  horizon_mode_by_model:
+    Informer: "mean"  # 6 estudos por dataset sairiam caros demais (cerca de 2 min por tentativa)
+  mean_horizons: [48, 192, 720]  # null -> o menor, o do meio e o maior H do dataset
+  tuning_horizon: null  # só no modo single; null -> o horizonte do meio da lista do dataset
+  # Passo entre as origens das janelas de VALIDAÇÃO (um dia em cada frequência); freq ausente -> step_size do teste
+  val_step_by_freq: {h: 24, 15min: 96, 10min: 144}
+  sampler:  # TPE multivariado; group porque o dropout do LSTM só existe com 2 camadas
+    multivariate: true
+    group: true
+    n_startup_trials: null  # null -> max(5, n_trials // 4) tentativas aleatórias antes do TPE
+  reeval:  # as top_k melhores e a referência são reavaliadas com estas sementes extras; vence a menor média
+    top_k: 3
+    seeds: [1, 2]
+  min_improvement_pct: 1.0  # a otimizada só substitui a referência se a superar por esta margem (na média das sementes)
+  max_valid_value: 100.0  # MSE de validação normalizado acima disso = explosão numérica, tentativa marcada como falha
+  nhits_res_criterion: "additive"  # NHITS_RES/HSTEP: additive = híbrido com alpha 1 (mede a rede); best_alpha = antigo
+  space_version: "v2"  # entra no nome dos estudos: mudar o espaço de busca exige trocar a versão
   trial_max_steps: null  # limita max_steps só durante a busca (ex.: 300) para acelerar; null = o do treino final
   results_dir: "results/hpo/"

@@ -14,7 +14,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 sys.path.append(str(BASE_DIR))
 
 from src.metrics.evaluate_metrics import MODEL_COLUMNS
-from src.models.deep_profile import HPO_MODEL_KEYS, hpo_best_path, load_hpo_config
+from src.models.deep_profile import HPO_MODEL_KEYS, hpo_best_path, load_deep_config, load_hpo_config, model_horizons, tuned_file
 from src.utils.general import get_datasets, get_rolling_origins
 
 
@@ -22,8 +22,15 @@ def missing_for_dataset(name, info, metrics_dir, n_rows, config=None):
     """Lista do que falta para o dataset estar completo (vazia = completo)."""
     faltas = []
     if config is not None and load_hpo_config(config)["enabled"]:
-        faltas += [f"{hpo_best_path(config, name, k).name} ausente (otimização de hiperparâmetros)"
-                   for k in HPO_MODEL_KEYS if not hpo_best_path(config, name, k).exists()]
+        # cada H treinado precisa de hiperparâmetros: o arquivo do H (busca por horizonte) ou o geral (modos mean/single)
+        from src.models.hpo import active_keys
+
+        horizons = model_horizons(info, load_deep_config(config)) if info.get("forecast_horizon") else [None]
+        for k in active_keys(config, HPO_MODEL_KEYS):
+            sem = [h for h in horizons if tuned_file(config, name, k, h) is None]
+            if sem:
+                alvo = hpo_best_path(config, name, k).name if sem == [None] else f"{name}_{k}_best.json ou _H{{H}} para H={sem}"
+                faltas.append(f"{alvo} ausente (otimização de hiperparâmetros)")
     eval_file = metrics_dir / f"{name}_evaluation_rolling.csv"
     if not eval_file.exists():
         return faltas + [f"{eval_file.name} ausente"]
