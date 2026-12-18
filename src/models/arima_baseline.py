@@ -12,7 +12,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 sys.path.append(str(BASE_DIR))
 
 # Importando o novo controlador de execução e o preparador de dados
-from src.utils.general import check_rolling_cutoffs, get_datasets, get_protocol, prepare_data, rolling_input
+from src.utils.general import check_rolling_cutoffs, get_datasets, prepare_data, rolling_input
 
 warnings.filterwarnings("ignore")
 
@@ -89,7 +89,6 @@ class ArimaScientificBaseline:
         self.forecast_dir.mkdir(parents=True, exist_ok=True)
         self.resid_dir = BASE_DIR / self.config["results_paths"]["residuals"]
         self.resid_dir.mkdir(parents=True, exist_ok=True)
-        self.protocol = get_protocol(self.config)
 
     def run_rolling(self, name, info, df):
         """Protocolo rolling: ajusta uma vez até a 1ª origem e atualiza o estado nas demais (refit=False)."""
@@ -122,7 +121,7 @@ class ArimaScientificBaseline:
         print("Critério: Split no Horizonte Máximo")
 
         # 1. CHAMA O NOVO CONTROLADOR DE EXECUÇÃO (Substitui o .env)
-        datasets_to_run = get_datasets(self.protocol)
+        datasets_to_run = get_datasets()
 
         if not datasets_to_run:
             print("❌ Nenhum dataset válido encontrado na EXECUTION_LIST. Encerrando.")
@@ -144,41 +143,7 @@ class ArimaScientificBaseline:
             df_raw = pd.read_csv(raw_file)
             df = prepare_data(df_raw, info, name)
 
-            if self.protocol == "rolling":
-                self.run_rolling(name, info, df)
-                continue
-
-            train_df = df.iloc[:-max_h]
-            test_df = df.iloc[-max_h:]
-
-            print(f"   > Treino: {len(train_df)} pontos | Teste (Blind): {len(test_df)} pontos")
-
-            models = [AutoARIMA(season_length=info["seasonal_period"], approximation=True)]
-            sf = StatsForecast(models=models, freq=info["freq"], n_jobs=-1)
-
-            # --- MODELAGEM E PREVISÃO SIMULTÂNEA ---
-            print(f"   > Ajustando ARIMA e gerando projeção recursiva para H={max_h}...")
-            forecast_df = sf.forecast(df=train_df, h=max_h, fitted=True)
-
-            # RENOMEANDO AutoARIMA para ARIMA
-            forecast_df = forecast_df.rename(columns={"AutoARIMA": "ARIMA"})
-
-            # --- SALVANDO PREVISÕES ---
-            forecast_path = self.forecast_dir / f"{name}_arima_predictions.csv"
-            forecast_df.to_csv(forecast_path, index=False)
-            print(f"   ✅ Previsão salva em: {forecast_path.name}")
-
-            # --- EXTRAÇÃO DE RESÍDUOS IN-SAMPLE ---
-            print("   > Extraindo resíduos in-sample...")
-            fitted = sf.forecast_fitted_values().reset_index()
-
-            # Calculando o resíduo
-            fitted["residual"] = fitted["y"] - fitted["AutoARIMA"]
-
-            resid_path = self.resid_dir / f"{name}_arima_residuals.csv"
-            df_res = fitted[["unique_id", "ds", "residual"]].rename(columns={"residual": "y"})
-            df_res.to_csv(resid_path, index=False)
-            print(f"   💾 Resíduos salvos em: {self.resid_dir.name}/{resid_path.name}")
+            self.run_rolling(name, info, df)
 
         print("\n🏁 ARIMA Finalizado. Resíduos prontos para a etapa Híbrida.\n")
 

@@ -45,7 +45,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import yaml
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 sys.path.append(str(BASE_DIR))
@@ -60,7 +59,8 @@ from src.models.deep_profile import (
     load_hpo_config,
     model_horizons,
 )
-from src.utils.general import get_datasets, get_protocol, prepare_data
+from src.utils.config import config_value, project_config
+from src.utils.general import get_datasets, prepare_data
 
 warnings.filterwarnings("ignore")
 
@@ -185,7 +185,7 @@ def reference_params(key, config, deep_cfg, hybrid_input_size=None, hstep_max_st
 def tuning_horizon(info, deep_cfg, hpo_cfg):
     """Horizonte H do modo single: o configurado ou o do meio da lista. Precisa caber no bloco de validação."""
     horizons = model_horizons(info, deep_cfg)
-    h = int(hpo_cfg["tuning_horizon"]) if hpo_cfg.get("tuning_horizon") else horizons[len(horizons) // 2]
+    h = int(hpo_cfg["tuning_horizon"]) if hpo_cfg["tuning_horizon"] else horizons[len(horizons) // 2]
     val_size = info["rolling"]["val_size"]
     if h > val_size:
         fitting = [x for x in horizons if x <= val_size]
@@ -210,7 +210,7 @@ def study_plan(info, deep_cfg, hpo_cfg, key):
     if mode == "single":
         h = tuning_horizon(info, deep_cfg, hpo_cfg)
         return [(f"H{h}", [h], None)]
-    chosen = sorted({int(h) for h in (hpo_cfg.get("mean_horizons") or []) if int(h) in fit})
+    chosen = sorted({int(h) for h in (hpo_cfg["mean_horizons"] or []) if int(h) in fit})
     if not chosen:
         chosen = sorted({fit[0], fit[len(fit) // 2], fit[-1]})
     return [("Hmean-" + "-".join(str(h) for h in chosen), chosen, None)]
@@ -218,7 +218,7 @@ def study_plan(info, deep_cfg, hpo_cfg, key):
 
 def validation_step(info, hpo_cfg):
     """Passo entre origens de validação: o de `val_step_by_freq` para a frequência do dataset ou o do teste."""
-    step = (hpo_cfg.get("val_step_by_freq") or {}).get(info["freq"])
+    step = (hpo_cfg["val_step_by_freq"] or {}).get(info["freq"])
     return int(step) if step else int(info["rolling"]["step_size"])
 
 
@@ -422,12 +422,12 @@ def _git_commit():
 def make_sampler(hpo_cfg, n_trials, seed):
     import optuna
 
-    cfg = hpo_cfg.get("sampler") or {}
-    multivariate = bool(cfg.get("multivariate", True))
-    n_startup = cfg.get("n_startup_trials")
+    cfg = hpo_cfg["sampler"]
+    multivariate = bool(cfg["multivariate"])
+    n_startup = cfg["n_startup_trials"]
     n_startup = int(n_startup) if n_startup else max(5, int(n_trials) // 4)
     return optuna.samplers.TPESampler(
-        seed=seed, multivariate=multivariate, group=bool(cfg.get("group", False)) and multivariate, n_startup_trials=n_startup
+        seed=seed, multivariate=multivariate, group=bool(cfg["group"]) and multivariate, n_startup_trials=n_startup
     )
 
 
@@ -441,8 +441,8 @@ def select_trial(study, objective, key, hpo_cfg, quiet=False):
 
     complete = sorted([t for t in study.trials if t.state.name == "COMPLETE"], key=lambda t: t.value)
     ref = study.trials[0] if study.trials and study.trials[0].state.name == "COMPLETE" else None
-    reeval = hpo_cfg.get("reeval") or {}
-    top_k, seeds = int(reeval.get("top_k") or 1), [int(s) for s in (reeval.get("seeds") or [])]
+    reeval = hpo_cfg["reeval"]
+    top_k, seeds = int(reeval["top_k"]), [int(s) for s in (reeval["seeds"] or [])]
     candidates = complete[:top_k] + ([ref] if ref is not None and ref not in complete[:top_k] else [])
     cache = dict(study.user_attrs.get("reeval", {}))
     rows = []
@@ -467,7 +467,7 @@ def select_trial(study, objective, key, hpo_cfg, quiet=False):
     gain = None
     if ref_row is not None and np.isfinite(ref_row["mean"]) and ref_row["mean"] > 0:
         gain = 100.0 * (ref_row["mean"] - chosen["mean"]) / ref_row["mean"]
-        margin = float(hpo_cfg.get("min_improvement_pct") or 0.0)
+        margin = float(hpo_cfg["min_improvement_pct"])
         if chosen is not ref_row and gain < margin:
             reason = f"referência mantida: a melhor só a superava em {gain:.2f}% na média (margem {margin}%)"
             chosen, gain = ref_row, 0.0
@@ -528,7 +528,7 @@ def tune(config, name, info, key, n_trials=None, quiet=False):
 
     hpo_cfg = load_hpo_config(config)
     deep_cfg = load_deep_config(config)
-    seed = int(config.get("random_seed", 42))
+    seed = int(config_value(config, "random_seed"))
     n_trials = int(n_trials or hpo_cfg["n_trials_by_model"].get(key, hpo_cfg["n_trials"]))
     out_dir = hpo_dir(config)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -544,7 +544,7 @@ def tune(config, name, info, key, n_trials=None, quiet=False):
     reference = reference_params(key, config, deep_cfg, **ref_kw)
     space = search_space(key, info, reference)
     val_step = validation_step(info, hpo_cfg)
-    version = hpo_cfg.get("space_version") or "v2"
+    version = hpo_cfg["space_version"]
     optuna.logging.set_verbosity(optuna.logging.WARNING if quiet else optuna.logging.INFO)
 
     results, warm = [], None
@@ -552,7 +552,7 @@ def tune(config, name, info, key, n_trials=None, quiet=False):
         objective = Objective(
             key, name, info, df, config, horizons, hpo_cfg["trial_max_steps"], extra["df_res"], extra["df_arima_val"],
             extra["alpha_step"], val_step=val_step, criterion=hpo_cfg["nhits_res_criterion"], backtest=extra["backtest"],
-            max_valid_value=hpo_cfg.get("max_valid_value"), space=space,
+            max_valid_value=hpo_cfg["max_valid_value"], space=space,
         )
         study_name = f"{name}_{key}_{label}_{version}"
         storage = f"sqlite:///{(out_dir / (study_name + '.db')).as_posix()}"
@@ -733,8 +733,7 @@ def main():
     parser.add_argument("--report", action="store_true", help="Importância dos parâmetros e gráficos de results/hpo/*.db.")
     args = parser.parse_args()
 
-    with open(BASE_DIR / "config" / "main_config.yaml", "r", encoding="utf-8") as f:
-        config = yaml.safe_load(f)
+    config = project_config()
 
     if args.enabled:
         print(1 if load_hpo_config(config)["enabled"] else 0)
@@ -750,12 +749,8 @@ def main():
     if not models:
         print("ℹ️ Nada a otimizar (HSTEP exige hybrid_hstep.enabled).")
         return
-    protocol = get_protocol(config)
-    if protocol != "rolling":
-        raise SystemExit("A otimização de hiperparâmetros exige evaluation.protocol: rolling.")
-
     failed = []
-    for name, info in get_datasets(protocol).items():
+    for name, info in get_datasets().items():
         for key in models:
             try:
                 tune(config, name, info, key, n_trials=args.trials)

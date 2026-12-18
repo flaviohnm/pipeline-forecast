@@ -1,7 +1,7 @@
 """
 Perfil de hiperparâmetros das redes neurais (MLP, LSTM, N-HiTS, Informer e o N-HiTS dos híbridos).
 
-Tudo que é configurável fica em `deep_learning` (config/main_config.yaml); este módulo aplica os padrões,
+Tudo que é configurável fica em `deep_learning` e `hpo` (config/main_config.yaml, fonte única); este módulo lê,
 valida a configuração e monta os modelos do NeuralForecast, escolhendo GPU ou CPU (src/utils/compute.py).
 
 Estratégia de horizonte (`deep_learning.strategy`):
@@ -13,97 +13,26 @@ Estratégia de horizonte (`deep_learning.strategy`):
 
 import json
 import sys
-from copy import deepcopy
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 sys.path.append(str(BASE_DIR))
 
 from src.utils.compute import get_trainer_kwargs
+from src.utils.config import config_section, config_value, deep_merge, require
 
 STRATEGY_OPTIONS = ("per_horizon", "single_truncated")
 LOSS_OPTIONS = ("mse", "mae")
 MODEL_NAMES = ("MLP", "LSTM", "NHITS", "Informer")
 
-# Padrões usados quando a seção `deep_learning` não existe (ou está incompleta) no main_config.yaml.
-# Origem de cada valor:
-#   input_size 336 ........ lookback do PatchTST/DLinear no ETTh1 (Informer escolhe entre 24 e 720)
-#   loss mse .............. Informer, PatchTST e DLinear treinam com MSE (e a métrica principal é o MSE)
-#   max_steps 1000, lr 1e-3  padrão do NeuralForecast para MLP e N-HiTS (também o do tutorial N-HiTS)
-#   Informer .............. Zhou et al. (2021): d_model 512, 8 cabeças, 3 camadas no encoder e 2 no decoder,
-#                           fator de amostragem 5, dropout 0.1, Adam com lr 1e-4 e lotes de 32 janelas
-#   early stopping ........ escolha deste projeto (paciência de 5 validações = 500 passos sem melhora)
-DEFAULT_DEEP_CONFIG = {
-    "strategy": "per_horizon",
-    "input_size": 336,
-    "common": {
-        "loss": "mse",
-        "scaler_type": "standard",
-        "max_steps": 1000,
-        "val_check_steps": 100,
-        "early_stop_patience_steps": 5,
-    },
-    "models": {
-        "MLP": {},
-        "LSTM": {
-            "encoder_hidden_size": 64,
-            "inference_input_size": 336,  # padrão -1 usa a série inteira na validação e estoura a GPU nos ETTm
-        },
-        "NHITS": {"learning_rate": 0.001},
-        "Informer": {
-            "learning_rate": 0.0001,
-            "hidden_size": 512,
-            "n_head": 8,
-            "encoder_layers": 3,
-            "decoder_layers": 2,
-            "factor": 5,
-            "dropout": 0.1,
-            "windows_batch_size": 32,
-            "inference_windows_batch_size": 32,  # padrão 1024 estoura a memória na validação com H=720 (CPU)
-            "max_steps": 2000,
-        },
-    },
-}
-
-
-# Otimização de hiperparâmetros (src/models/hpo.py). A seção `hpo` do main_config.yaml sobrescreve estes padrões.
-#   enabled ............... roda a etapa de busca no pipeline completo e a conferência final exige os arquivos *_best.json
-#   use_tuned ............. os treinos finais usam os hiperparâmetros encontrados, se o arquivo do dataset existir
-#   n_trials .............. tentativas por estudo; n_trials_by_model sobrescreve por modelo
-#   horizon_mode .......... per_horizon (um estudo por H, arquivo *_H{H}_best.json), mean (um estudo cujo critério é a
-#                           média, sobre `mean_horizons`, do MSE de cada H relativo ao da referência) ou single (um H só,
-#                           `tuning_horizon`, comportamento antigo); horizon_mode_by_model sobrescreve por modelo
-#   mean_horizons ......... H do modo mean (null -> o menor, o do meio e o maior da lista do dataset)
-#   tuning_horizon ........ H do modo single (null -> o do meio da lista)
-#   val_step_by_freq ...... passo entre as origens das janelas de VALIDAÇÃO por frequência (null ou freq ausente ->
-#                           rolling.step_size do teste). Avaliar uma janela a mais custa uma previsão, não um treino.
-#   sampler ............... TPE: multivariate, group e n_startup_trials (null -> max(5, n_trials // 4))
-#   reeval ................ reavalia as top_k tentativas e a referência com as sementes extras; vence a menor média
-#   min_improvement_pct ... a configuração otimizada só substitui a referência se a superar por esta margem (média)
-#   max_valid_value ....... tentativa com MSE normalizado acima disso é marcada como falha (explosão numérica)
-#   nhits_res_criterion ... additive (MSE do híbrido com alpha = 1: mede a própria rede) ou best_alpha (antigo)
-#   space_version ......... entra no nome do estudo: mudar o espaço de busca nunca reaproveita tentativas antigas
-#   trial_max_steps ....... limite de max_steps só durante a busca (null -> o mesmo do treino final)
-DEFAULT_HPO_CONFIG = {
-    "enabled": False,
-    "use_tuned": True,
-    "n_trials": 40,
-    "n_trials_by_model": {"Informer": 20, "HSTEP": 25},
-    "timeout_minutes": None,
-    "horizon_mode": "per_horizon",
-    "horizon_mode_by_model": {"Informer": "mean"},
-    "mean_horizons": None,
-    "tuning_horizon": None,
-    "val_step_by_freq": {"h": 24, "15min": 96, "10min": 144},
-    "sampler": {"multivariate": True, "group": True, "n_startup_trials": None},
-    "reeval": {"top_k": 3, "seeds": [1, 2]},
-    "min_improvement_pct": 1.0,
-    "max_valid_value": 100.0,
-    "nhits_res_criterion": "additive",
-    "space_version": "v2",
-    "trial_max_steps": None,
-    "results_dir": "results/hpo/",
-}
+# Os valores (perfil das redes em `deep_learning`, busca em `hpo`) ficam SÓ em config/main_config.yaml, com a origem
+# de cada um comentada lá. Este módulo apenas os lê (src/utils/config.py) e valida.
+DEEP_KEYS = ("strategy", "input_size", "common", "models")
+HPO_KEYS = (
+    "enabled", "use_tuned", "n_trials", "n_trials_by_model", "timeout_minutes", "horizon_mode", "horizon_mode_by_model",
+    "mean_horizons", "tuning_horizon", "val_step_by_freq", "sampler", "reeval", "min_improvement_pct", "max_valid_value",
+    "nhits_res_criterion", "space_version", "trial_max_steps", "results_dir",
+)
 # NHITS_RES = N-HiTS dos resíduos (híbridos aditivos e Prophet); HSTEP = rede do híbrido com correção do erro de h passos
 HPO_MODEL_KEYS = ("MLP", "LSTM", "NHITS", "Informer", "NHITS_RES", "HSTEP")
 HORIZON_MODES = ("per_horizon", "mean", "single")
@@ -111,13 +40,10 @@ NHITS_RES_CRITERIA = ("additive", "best_alpha")
 
 
 def load_hpo_config(config=None):
-    cfg = deepcopy(DEFAULT_HPO_CONFIG)
-    user = (config or {}).get("hpo") or {}
-    for key, value in user.items():
-        if isinstance(value, dict) and isinstance(cfg.get(key), dict):
-            cfg[key] = {**cfg[key], **value}
-        else:
-            cfg[key] = value
+    """Seção `hpo` do main_config.yaml (sobrescrita por `config["hpo"]`), já validada."""
+    cfg = require(config_section(config, "hpo"), HPO_KEYS, "hpo")
+    require(cfg["sampler"] or {}, ("multivariate", "group", "n_startup_trials"), "hpo.sampler")
+    require(cfg["reeval"] or {}, ("top_k", "seeds"), "hpo.reeval")
     if int(cfg["n_trials"]) <= 0:
         raise ValueError("hpo.n_trials deve ser positivo.")
     for field in ("n_trials_by_model", "horizon_mode_by_model"):
@@ -134,7 +60,7 @@ def load_hpo_config(config=None):
 
 def hpo_horizon_mode(hpo_cfg, key):
     """Modo de horizonte da busca de um modelo (horizon_mode_by_model tem prioridade)."""
-    return (hpo_cfg.get("horizon_mode_by_model") or {}).get(key, hpo_cfg["horizon_mode"])
+    return (hpo_cfg["horizon_mode_by_model"] or {}).get(key, hpo_cfg["horizon_mode"])
 
 
 def hpo_dir(config=None):
@@ -175,19 +101,13 @@ def tuned_input_size(config, dataset, key, default, horizon=None):
     return int(tuned["params"]["input_size"]) if tuned and "input_size" in tuned["params"] else default
 
 
-def _merge(base, override):
-    out = deepcopy(base)
-    for key, value in (override or {}).items():
-        if isinstance(value, dict) and isinstance(out.get(key), dict):
-            out[key] = _merge(out[key], value)
-        else:
-            out[key] = value
-    return out
+_merge = deep_merge
 
 
 def load_deep_config(config=None):
-    """Seção `deep_learning` do main_config.yaml sobre os padrões, já validada."""
-    cfg = _merge(DEFAULT_DEEP_CONFIG, (config or {}).get("deep_learning"))
+    """Seção `deep_learning` do main_config.yaml (sobrescrita por `config["deep_learning"]`), já validada."""
+    cfg = require(config_section(config, "deep_learning"), DEEP_KEYS, "deep_learning")
+    cfg["models"] = cfg["models"] or {}
 
     if cfg["strategy"] not in STRATEGY_OPTIONS:
         raise ValueError(f"deep_learning.strategy inválida: '{cfg['strategy']}'. Use um de {STRATEGY_OPTIONS}.")
@@ -248,7 +168,7 @@ def build_models(horizon, config=None, input_size=None, names=None, extra_kwargs
         "num_sanity_val_steps": 0,
         "enable_progress_bar": True,
         "num_workers_loader": 0,
-        "random_seed": (config or {}).get("random_seed", 42),
+        "random_seed": int(config_value(config, "random_seed")),
         **get_trainer_kwargs(config),
     }
     runtime.update(extra_kwargs or {})

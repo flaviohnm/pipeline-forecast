@@ -70,8 +70,9 @@ def _frame(csv_info):
 # Configuração e espaço de busca
 # ----------------------------------------------------------------------------
 def test_hpo_config_padroes_e_validacao():
-    cfg = load_hpo_config({})
-    assert cfg["enabled"] is False and cfg["use_tuned"] is True and cfg["n_trials"] == 40
+    cfg = load_hpo_config({})  # tudo vem do main_config.yaml
+    assert cfg["enabled"] is True and cfg["use_tuned"] is True and cfg["n_trials"] == 40
+    assert load_hpo_config({"hpo": {"enabled": False}})["enabled"] is False
     assert cfg["horizon_mode"] == "per_horizon" and cfg["horizon_mode_by_model"] == {"Informer": "mean"}
     assert cfg["sampler"]["multivariate"] is True and cfg["nhits_res_criterion"] == "additive"
     assert load_hpo_config({"hpo": {"n_trials_by_model": {"MLP": 5}}})["n_trials_by_model"] == {"Informer": 20, "HSTEP": 25, "MLP": 5}

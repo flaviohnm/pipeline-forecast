@@ -199,7 +199,7 @@ run_dataset_pipeline() {
 }
 
 run_full_pipeline() {
-    echo "🚀 Iniciando Execução Completa (conforme configurado em general.py)..."
+    echo "🚀 Iniciando Execução Completa (datasets conforme config/main_config.yaml)..."
     echo "🔖 Commit atual: $(get_git_commit)"
     local TOTAL_START=$(date +%s)
 
@@ -342,7 +342,7 @@ while true; do
     echo "   🚀  Time Series Forecasting - Orquestrador Híbrido"
     echo "======================================================="
     echo "✅ Ambiente gerenciado pelo Poetry."
-    echo "🎯 CONTROLE DE DATASETS: Gerenciado pelo arquivo src/utils/general.py"
+    echo "🎯 CONTROLE DE DATASETS: seção datasets do config/main_config.yaml"
     echo "🔖 Commit atual: $(get_git_commit)"
     echo ""
     echo "Escolha a etapa do experimento que deseja executar:"

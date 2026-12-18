@@ -16,7 +16,7 @@ sys.path.append(str(BASE_DIR))
 # Importando o novo controlador de execução e o preparador
 from src.models.deep_profile import MODEL_NAMES, build_models, load_deep_config, model_horizons, tuned_input_size
 from src.utils.compute import describe_compute
-from src.utils.general import check_rolling_cutoffs, get_datasets, get_protocol, get_rolling_origins, prepare_data
+from src.utils.general import check_rolling_cutoffs, get_datasets, get_rolling_origins, prepare_data
 
 warnings.filterwarnings("ignore")
 
@@ -83,7 +83,6 @@ class DLBaselinesTrainer:
 
         self.forecast_dir = BASE_DIR / self.config["results_paths"]["deep_learning"]
         self.forecast_dir.mkdir(parents=True, exist_ok=True)
-        self.protocol = get_protocol(self.config)
         self.deep_cfg = load_deep_config(self.config)
         self.models = list(models or MODEL_NAMES)
         unknown = set(self.models) - set(MODEL_NAMES)
@@ -167,7 +166,7 @@ class DLBaselinesTrainer:
         print(describe_compute(self.config))
 
         # 1. CHAMA O NOVO CONTROLADOR DE EXECUÇÃO
-        datasets_to_run = get_datasets(self.protocol)
+        datasets_to_run = get_datasets()
 
         if not datasets_to_run:
             print("❌ Nenhum dataset válido encontrado na EXECUTION_LIST. Encerrando.")
@@ -188,64 +187,7 @@ class DLBaselinesTrainer:
             df_raw = pd.read_csv(raw_file)
             df = prepare_data(df_raw, info, name)
 
-            # Usando o max_horizon que já vem configurado do general.py
-            horizon = info["max_horizon"]
-            input_size = int(self.deep_cfg["input_size"])
-
-            if self.protocol == "rolling":
-                self.failed += self.run_rolling(name, info, df, models=self.models, resume=self.resume)
-                continue
-
-            train_df = df.iloc[:-horizon]
-
-            # =======================================================
-            # TRAVA DE SEGURANÇA: Compatibilidade de Janela PyTorch
-            # O val_size não pode ser inferior ao horizonte
-            # =======================================================
-            safe_val_size = info.get("val_size", horizon)
-            if safe_val_size < horizon:
-                safe_val_size = horizon
-
-            # Cria um DataFrame base apenas com as datas do horizonte futuro para receber as previsões
-            future_dates = df.iloc[-horizon:]["ds"].reset_index(drop=True)
-            final_forecasts = pd.DataFrame({"ds": future_dates})
-
-            print(f"📈 Horizonte: {horizon} | Tamanho de Entrada (Input Size): {input_size}")
-            print(f"   > Validation Size (Protegido): {safe_val_size} pontos")
-
-            model_definitions = self.build_models(horizon, input_size)
-
-            # --- LOOP SEQUENCIAL COM GARBAGE COLLECTION ---
-            for model_name, model_instance in model_definitions.items():
-                print(f"\n🚀 Treinando modelo: {model_name}...")
-
-                nf = NeuralForecast(models=[model_instance], freq=info["freq"])
-
-                # Treinamento agora recebe o parâmetro val_size de forma segura
-                nf.fit(df=train_df, val_size=safe_val_size)
-
-                print(f"🔮 Prevendo os próximos {horizon} pontos com {model_name}...")
-
-                # OTIMIZAÇÃO DE PREDICAÇÃO: Passamos apenas a janela histórica estritamente necessária
-                context_df = train_df.tail(input_size)
-                preds = nf.predict(df=context_df).reset_index()
-
-                final_forecasts[model_name] = preds[model_name].values
-
-                print(f"🧹 Limpando a memória RAM alocada pelo {model_name}...")
-                del nf
-                del model_instance
-                del preds
-                del context_df
-                free_memory()
-
-            out_file = self.forecast_dir / f"{name}_deep_predictions.csv"
-
-            # Adiciona a coluna unique_id no final para manter a compatibilidade
-            final_forecasts.insert(0, "unique_id", name)
-            final_forecasts.to_csv(out_file, index=False)
-
-            print(f"\n✅ Todas as previsões para {name} foram salvas com segurança em: {self.forecast_dir.name}/{out_file.name}")
+            self.failed += self.run_rolling(name, info, df, models=self.models, resume=self.resume)
 
         print("\n🏁 Processo de Baselines de Deep Learning Finalizado!\n")
         if self.failed:

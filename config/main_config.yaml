@@ -1,4 +1,6 @@
 # config/main_config.yaml
+# Fonte única da configuração: o código não guarda valores padrão destas seções (src/utils/config.py lê daqui
+# e para com erro se faltar uma seção ou chave obrigatória).
 project_name: "Time Series Forecasting Pipeline"
 
 # Camadas de Dados (Medallion Architecture)
@@ -26,17 +28,73 @@ results_paths:
 # Configurações Globais
 random_seed: 42
 
+# Datasets (lidos por src/utils/general.py, que monta DATASETS_INFO a partir daqui; único lugar para editá-los)
+datasets:
+  # Para rodar todos: ["ALL"]; para alguns: ["ETTh1", "ECL"]. A variável PF_DATASETS tem prioridade (orquestrador).
+  execution_list: ["ALL"]
+  # Valores comuns a todos os datasets; um dataset pode sobrescrever qualquer um deles no catálogo
+  defaults:
+    target_column: "OT"
+    date_column: "date"
+    forecast_horizon: [24, 48, 168, 192, 336, 720]
+    max_horizon: 720
+  # "filename" é combinado com data_paths.raw/bronze. Protocolo rolling: blocos treino [0, train_size),
+  # validação (rolling.val_size) e teste (rolling.test_size), origens a cada rolling.step_size passos.
+  catalog:
+    ETTh1:
+      filename: "ETTh1.csv"
+      url: "https://raw.githubusercontent.com/zhouhaoyi/ETDataset/main/ETT-small/ETTh1.csv"
+      freq: "h"
+      seasonal_period: 24
+      train_size: 8640  # 12 meses (protocolo padrão ETT: 12/4/4 meses)
+      rolling: {val_size: 2880, test_size: 2880, step_size: 168}  # 4/4 meses, origens a cada 1 semana
+    ETTh2:
+      filename: "ETTh2.csv"
+      url: "https://raw.githubusercontent.com/zhouhaoyi/ETDataset/main/ETT-small/ETTh2.csv"
+      freq: "h"
+      seasonal_period: 24
+      train_size: 8640
+      rolling: {val_size: 2880, test_size: 2880, step_size: 168}
+    ETTm1:
+      filename: "ETTm1.csv"
+      url: "https://raw.githubusercontent.com/zhouhaoyi/ETDataset/main/ETT-small/ETTm1.csv"
+      freq: "15min"
+      seasonal_period: 96
+      train_size: 34560  # 12/4/4 meses em passos de 15 min
+      rolling: {val_size: 11520, test_size: 11520, step_size: 672}
+    ETTm2:
+      filename: "ETTm2.csv"
+      url: "https://raw.githubusercontent.com/zhouhaoyi/ETDataset/main/ETT-small/ETTm2.csv"
+      freq: "15min"
+      seasonal_period: 96
+      train_size: 34560
+      rolling: {val_size: 11520, test_size: 11520, step_size: 672}
+    ECL:
+      filename: "ECL.csv"
+      url: "https://huggingface.co/datasets/Time-HD-Anonymous/High_Dimensional_Time_Series/resolve/main/electricity.csv"
+      freq: "h"
+      seasonal_period: 24
+      train_size: 18412  # divisão 7/1/2 do ECL (26.304 h); get_rolling_origins confere o comprimento
+      rolling: {val_size: 2632, test_size: 5260, step_size: 168}
+    Weather:
+      filename: "Weather.csv"
+      url: "https://huggingface.co/datasets/Time-HD-Anonymous/High_Dimensional_Time_Series/resolve/main/weather.csv"
+      freq: "10min"
+      seasonal_period: 144
+      # O arquivo usa -9999 como "sem medição" (50 valores no treino); sem tratar, o desvio-padrão do treino
+      # passa de ~18 para ~384 e o ARIMA/as redes ajustam sobre outliers.
+      missing_values: [-9999]
+      train_size: 36887  # divisão 7/1/2 do Weather (52.696 passos de 10 min)
+      rolling: {val_size: 5270, test_size: 10539, step_size: 1008}
+
 # Avaliação
 evaluation:
   # Estatísticas (média/desvio) da normalização z-score usada nas métricas:
   #   global -> série inteira, incluindo o período de teste (comportamento original)
-  #   train  -> só o bloco de treino ("train_size" de cada dataset em general.py), sem vazamento do teste
+  #   train  -> só o bloco de treino ("train_size" de cada dataset no catálogo), sem vazamento do teste
   norm_stats: "train"
-  # Protocolo de avaliação:
-  #   single_split -> uma janela: os últimos max_horizon pontos da série (comportamento original)
-  #   rolling      -> várias origens no bloco de teste ("rolling" de cada dataset em general.py);
-  #                   gera {dataset}_evaluation_rolling.csv (média ± desvio) e _rolling_windows.csv
-  protocol: "rolling"
+  # Protocolo único: rolling origin (várias origens no bloco de teste, "rolling" de cada dataset no catálogo);
+  # gera {dataset}_evaluation_rolling.csv (média ± desvio) e _rolling_windows.csv
 
 # Hardware (src/utils/compute.py)
 compute:

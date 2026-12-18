@@ -12,7 +12,8 @@ sys.path.append(str(BASE_DIR))
 
 # Importando o novo controlador de execução
 from src.models.deep_profile import pick_model_horizon
-from src.utils.general import get_datasets, get_protocol, get_rolling_origins
+from src.utils.config import config_section
+from src.utils.general import get_datasets, get_rolling_origins
 
 warnings.filterwarnings("ignore")
 
@@ -227,9 +228,7 @@ class MetricsMultiHorizon:
         self.metrics_dir = BASE_DIR / self.config["results_paths"]["metrics"]
         self.metrics_dir.mkdir(parents=True, exist_ok=True)
 
-        eval_config = self.config.get("evaluation", {})
-        self.norm_stats = eval_config.get("norm_stats", "global")
-        self.protocol = get_protocol(self.config)
+        self.norm_stats = config_section(self.config, "evaluation")["norm_stats"]
 
     def calculate_metrics(self, y_true, y_pred, scaler_mean, scaler_std):
         return calculate_metrics(y_true, y_pred, scaler_mean, scaler_std)
@@ -242,101 +241,6 @@ class MetricsMultiHorizon:
         df_raw.columns = ["ds", "y_real"]
         df_raw["ds"] = pd.to_datetime(df_raw["ds"])
         return df_raw
-
-    def process_dataset(self, current_dataset, info):
-        """Processa as métricas de um único dataset de forma isolada."""
-        print(f"\n📊 Processando: {current_dataset}...")
-
-        # Verifica se as previsões base (Híbrido) existem para este dataset
-        hybrid_file = self.hybrid_dir / f"{current_dataset}_hybrid_predictions.csv"
-        if not hybrid_file.exists():
-            print(f"   ⏩ Pulando {current_dataset}: Arquivo base de previsões (ARIMA+NHITS) não encontrado.")
-            return
-
-        # 1. Carrega Híbrido e ARIMA
-        df_preds = pd.read_csv(hybrid_file)
-        df_preds["ds"] = pd.to_datetime(df_preds["ds"])
-
-        # 2. Carrega Baselines de Deep Learning
-        dl_file = self.deep_dir / f"{current_dataset}_deep_predictions.csv"
-        if dl_file.exists():
-            df_dl = pd.read_csv(dl_file)
-            df_dl["ds"] = pd.to_datetime(df_dl["ds"])
-            df_dl = df_dl.rename(columns={"NHITS": "NHITS_Standalone", "Informer": "Informer_Standalone"})
-            df_preds = pd.merge(df_preds, df_dl.drop(columns=["unique_id"], errors="ignore"), on="ds", how="inner")
-
-        # 3. Carrega Estatísticos Clássicos (ETS)
-        ets_file = self.ets_dir / f"{current_dataset}_ets_predictions.csv"
-        if ets_file.exists():
-            df_ets = pd.read_csv(ets_file)
-            df_ets["ds"] = pd.to_datetime(df_ets["ds"])
-            df_preds = pd.merge(df_preds, df_ets.drop(columns=["unique_id"], errors="ignore"), on="ds", how="inner")
-
-        # 3.5 Carrega Prophet e Híbrido Prophet
-        prophet_dir = BASE_DIR / self.config["results_paths"]["prophet"]
-        prophet_file = prophet_dir / f"{current_dataset}_prophet_predictions.csv"
-        if prophet_file.exists():
-            df_prophet = pd.read_csv(prophet_file)
-            df_prophet["ds"] = pd.to_datetime(df_prophet["ds"])
-            df_preds = pd.merge(df_preds, df_prophet.drop(columns=["unique_id"], errors="ignore"), on="ds", how="inner")
-
-        hybrid_prophet_dir = BASE_DIR / self.config["results_paths"]["hybrid_prophet"]
-        hybrid_prophet_file = hybrid_prophet_dir / f"{current_dataset}_hybrid_prophet_predictions.csv"
-        if hybrid_prophet_file.exists():
-            df_hp = pd.read_csv(hybrid_prophet_file)
-            df_hp["ds"] = pd.to_datetime(df_hp["ds"])
-            df_preds = pd.merge(df_preds, df_hp.drop(columns=["unique_id"], errors="ignore"), on="ds", how="inner")
-
-        # 4. Carrega os Dados Reais (O Gabarito)
-        df_raw = self.load_actuals(info)
-
-        # Cruza tudo pela data exata
-        df_eval = pd.merge(df_preds, df_raw, on="ds", how="inner")
-
-        # Baselines ingênuos com a mesma origem dos demais modelos (início da janela avaliada)
-        df_naive = naive_forecasts(df_raw, df_eval["ds"].min(), len(df_eval), info["seasonal_period"])
-        df_eval = pd.merge(df_eval, df_naive, on="ds", how="left")
-
-        # Estatísticas da normalização z-score (evaluation.norm_stats no main_config.yaml)
-        train_size = info.get("train_size")
-        norm_mean, norm_std = compute_norm_stats(df_raw, self.norm_stats, train_size)
-        if self.norm_stats == "train":
-            check_no_train_overlap(df_raw, df_eval, train_size)
-        print(f"   > Normalização: {self.norm_stats} (média={norm_mean:.3f}, desvio={norm_std:.3f})")
-
-        # Aqui usamos a lista de horizontes para fatiar o dataset
-        horizons = info.get("forecast_horizon", [96, 192, 336, 720])
-        results = []
-
-        model_columns = MODEL_COLUMNS
-
-        # Checagens de sanidade antes de calcular as métricas
-        check_model_columns(df_eval, model_columns)
-        check_bias(df_eval, model_columns, reference_std=norm_std)
-
-        # O Loop de Fatiamento (Slice Later)
-        for h in horizons:
-            df_h = slice_horizon(df_eval, h)
-            for model_name, col_name in model_columns.items():
-                if col_name in df_h.columns:
-                    mse, mae = self.calculate_metrics(df_h["y_real"], df_h[col_name], norm_mean, norm_std)
-                    results.append(
-                        {
-                            "Horizonte": h,
-                            "Modelo": model_name,
-                            "MSE": round(mse, 4),
-                            "MAE": round(mae, 4),
-                            "Normalizacao": self.norm_stats,
-                        }
-                    )
-
-        df_results = pd.DataFrame(results)
-        print("-" * 60)
-        print(df_results.to_string(index=False))
-
-        out_file = self.metrics_dir / f"{current_dataset}_evaluation_complete.csv"
-        df_results.to_csv(out_file, index=False)
-        print(f"💾 Salvo em: {self.metrics_dir.name}/{out_file.name}")
 
     def process_dataset_rolling(self, current_dataset, info):
         """Protocolo rolling: avalia todas as origens do bloco de teste e resume média ± desvio."""
@@ -358,7 +262,7 @@ class MetricsMultiHorizon:
             naive_frames.append(df_naive)
         df_preds = pd.concat(naive_frames, ignore_index=True)
 
-        # 2. Previsões rolling dos modelos (geradas pelos scripts de treino com protocol=rolling)
+        # 2. Previsões rolling dos modelos (geradas pelos scripts de treino)
         # Arquivos SEM coluna H têm um único modelo por janela (ARIMA, ETS, Prophet): entram direto.
         # Arquivos COM coluna H (redes e híbridos: um modelo por comprimento de previsão) ficam em
         # per_h_sources e, em cada horizonte h, usa-se o modelo treinado para ele (ver passo 5).
@@ -391,7 +295,7 @@ class MetricsMultiHorizon:
         # 3. Gabarito
         df_eval = pd.merge(df_preds, df_raw, on="ds", how="inner")
 
-        # 4. Normalização e checagens (mesmas do protocolo single_split)
+        # 4. Normalização e checagens
         train_size = info.get("train_size")
         norm_mean, norm_std = compute_norm_stats(df_raw, self.norm_stats, train_size)
         if self.norm_stats == "train":
@@ -454,10 +358,10 @@ class MetricsMultiHorizon:
 
     def run(self):
         print("\n📈 [PASSO 8] Avaliação Multi-Horizonte (Escala Acadêmica Z-Score)")
-        print(f"   Protocolo: {self.protocol} | Normalização: {self.norm_stats}")
+        print(f"   Protocolo: rolling | Normalização: {self.norm_stats}")
 
         # 1. CHAMA O NOVO CONTROLADOR DE EXECUÇÃO
-        datasets_to_run = get_datasets(self.protocol)
+        datasets_to_run = get_datasets()
 
         if not datasets_to_run:
             print("❌ Nenhum dataset válido encontrado na EXECUTION_LIST. Encerrando.")
@@ -466,21 +370,17 @@ class MetricsMultiHorizon:
         # 2. ITERAÇÃO LIMPA
         for ds_name, info in datasets_to_run.items():
             try:
-                if self.protocol == "rolling":
-                    self.process_dataset_rolling(ds_name, info)
-                else:
-                    self.process_dataset(ds_name, info)
+                self.process_dataset_rolling(ds_name, info)
             except Exception as e:
                 print(f"   ❌ Erro ao processar o dataset {ds_name}: {e}")
 
-        if self.protocol == "rolling":
-            try:
-                from src.metrics.statistical_tests import run_friedman
+        try:
+            from src.metrics.statistical_tests import run_friedman
 
-                print("\n📐 Friedman + Iman-Davenport (todos os datasets com métricas rolling)")
-                run_friedman(self.metrics_dir)
-            except Exception as e:
-                print(f"   ⚠️ Friedman não executado: {e}")
+            print("\n📐 Friedman + Iman-Davenport (todos os datasets com métricas rolling)")
+            run_friedman(self.metrics_dir)
+        except Exception as e:
+            print(f"   ⚠️ Friedman não executado: {e}")
 
         print("\n✅ Avaliação concluída!\n" + "=" * 80)
 

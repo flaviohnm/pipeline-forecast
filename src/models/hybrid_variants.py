@@ -21,28 +21,21 @@ e alpha tende a ficar um pouco maior do que seria com dados inéditos.
 import numpy as np
 import pandas as pd
 
+from src.utils.config import config_section, require
+
 KEYS = ["cutoff", "ds"]
 ALPHA_COL = "Hybrid_ARIMA_NHITS_alpha"
 BLOCKS_COL = "Hybrid_ARIMA_NHITS_blocks"
 BLOCKS_ALPHA_COL = "Hybrid_ARIMA_NHITS_blocks_alpha"
 
-DEFAULT_HYBRID_CONFIG = {
-    "residual_input_size": None,  # None -> usa deep_learning.input_size
-    "residual_input_size_grid": None,  # lista: escolhe na validação (HPO leve); tem prioridade sobre o valor único
-    "alpha": {"enabled": True, "grid_step": 0.05},
-    "blocks": {"enabled": True},
-}
+HYBRID_KEYS = ("residual_input_size", "residual_input_size_grid", "alpha", "blocks")
 
 
 def load_hybrid_config(config):
-    """Seção `hybrid` do YAML com padrões; valida os valores."""
-    user = config.get("hybrid") or {}
-    cfg = {
-        "residual_input_size": user.get("residual_input_size", DEFAULT_HYBRID_CONFIG["residual_input_size"]),
-        "residual_input_size_grid": user.get("residual_input_size_grid"),
-        "alpha": {**DEFAULT_HYBRID_CONFIG["alpha"], **(user.get("alpha") or {})},
-        "blocks": {**DEFAULT_HYBRID_CONFIG["blocks"], **(user.get("blocks") or {})},
-    }
+    """Seção `hybrid` do main_config.yaml (sobrescrita por `config["hybrid"]`); valida os valores."""
+    cfg = require(config_section(config, "hybrid"), HYBRID_KEYS, "hybrid")
+    require(cfg["alpha"] or {}, ("enabled", "grid_step"), "hybrid.alpha")
+    require(cfg["blocks"] or {}, ("enabled",), "hybrid.blocks")
     step = cfg["alpha"]["grid_step"]
     if not 0 < float(step) <= 1:
         raise ValueError(f"hybrid.alpha.grid_step deve estar em (0, 1], recebido {step}.")

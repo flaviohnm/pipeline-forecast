@@ -12,7 +12,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 sys.path.append(str(BASE_DIR))
 
 # Importando o novo controlador de execução e o preparador de dados
-from src.utils.general import check_rolling_cutoffs, get_datasets, get_protocol, prepare_data, rolling_input
+from src.utils.general import check_rolling_cutoffs, get_datasets, prepare_data, rolling_input
 
 warnings.filterwarnings("ignore")
 
@@ -24,7 +24,6 @@ class ETSBaselineTrainer:
 
         self.forecast_dir = BASE_DIR / self.config["results_paths"]["ets"]
         self.forecast_dir.mkdir(parents=True, exist_ok=True)
-        self.protocol = get_protocol(self.config)
 
     def run_rolling(self, name, info, df):
         """Protocolo rolling: ajusta uma vez até a 1ª origem e atualiza o estado nas demais (refit=False)."""
@@ -48,7 +47,7 @@ class ETSBaselineTrainer:
         print("\n📉 Iniciando Treinamento: Baseline Estatística (AutoETS)")
 
         # 1. CHAMA O NOVO CONTROLADOR DE EXECUÇÃO
-        datasets_to_run = get_datasets(self.protocol)
+        datasets_to_run = get_datasets()
 
         if not datasets_to_run:
             print("❌ Nenhum dataset válido encontrado na EXECUTION_LIST. Encerrando.")
@@ -68,29 +67,7 @@ class ETSBaselineTrainer:
             df_raw = pd.read_csv(raw_file)
             df = prepare_data(df_raw, info, name)
 
-            if self.protocol == "rolling":
-                self.run_rolling(name, info, df)
-                continue
-
-            # Os parâmetros já vêm mastigados do general.py
-            horizon = info["max_horizon"]
-            train_df = df.iloc[:-horizon]
-
-            season_length = info["seasonal_period"]
-
-            models = [AutoETS(season_length=season_length, model="ZZA")]
-
-            sf = StatsForecast(df=train_df, models=models, freq=info["freq"], n_jobs=-1)
-
-            print(f"🚀 Calculando AutoETS para {name} (Sazonalidade: {season_length})...")
-            forecasts = sf.forecast(h=horizon)
-
-            forecasts = forecasts.reset_index().rename(columns={"AutoETS": "ETS"})
-
-            out_file = self.forecast_dir / f"{name}_ets_predictions.csv"
-            forecasts.to_csv(out_file, index=False)
-            print(f"✅ Previsão ETS salva em: {self.forecast_dir.name}/{out_file.name}")
-
+            self.run_rolling(name, info, df)
 
 if __name__ == "__main__":
     trainer = ETSBaselineTrainer()

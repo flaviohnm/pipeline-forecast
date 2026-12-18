@@ -133,7 +133,6 @@ def rolling_setup(tmp_path):
     evaluator.metrics_dir = tmp_path / "metrics"
     evaluator.metrics_dir.mkdir()
     evaluator.norm_stats = "train"
-    evaluator.protocol = "rolling"
     return evaluator, info, origins, tmp_path
 
 

@@ -50,7 +50,8 @@ sys.path.append(str(BASE_DIR))
 
 from src.models.arima_baseline import validation_origins
 from src.models.hybrid_variants import KEYS, alpha_by_horizon, load_hybrid_config, residual_input_sizes
-from src.utils.general import check_rolling_cutoffs, get_datasets, get_protocol, get_rolling_origins, prepare_data
+from src.utils.config import config_section, require
+from src.utils.general import check_rolling_cutoffs, get_datasets, get_rolling_origins, prepare_data
 
 warnings.filterwarnings("ignore")
 
@@ -58,17 +59,12 @@ HSTEP_COL = "Hybrid_ARIMA_NHITS_hstep"
 HSTEP_ALPHA_COL = "Hybrid_ARIMA_NHITS_hstep_alpha"
 EXOG_NAME = "path"
 
-DEFAULT_HSTEP_CONFIG = {
-    "enabled": True,
-    "fit_frac": 0.5,  # fração do bloco de treino usada para ajustar os parâmetros do ARIMA do backtest
-    "stride": None,  # passo entre origens do backtest; None -> rolling.step_size do dataset
-    "max_steps": None,  # None -> usa os max_steps da rede dos resíduos (NHITS_RES)
-}
+HSTEP_KEYS = ("enabled", "fit_frac", "stride", "max_steps")  # valores e significado em main_config.yaml (hybrid_hstep)
 
 
 def load_hstep_config(config):
-    """Seção `hybrid_hstep` do YAML com padrões; valida os valores."""
-    cfg = {**DEFAULT_HSTEP_CONFIG, **((config or {}).get("hybrid_hstep") or {})}
+    """Seção `hybrid_hstep` do main_config.yaml (sobrescrita por `config["hybrid_hstep"]`); valida os valores."""
+    cfg = require(config_section(config, "hybrid_hstep"), HSTEP_KEYS, "hybrid_hstep")
     if not 0.1 <= float(cfg["fit_frac"]) < 1:
         raise ValueError(f"hybrid_hstep.fit_frac deve estar em [0.1, 1), recebido {cfg['fit_frac']}.")
     if cfg["stride"] is not None and int(cfg["stride"]) <= 0:
@@ -113,7 +109,7 @@ def arima_backtest(df, info, fit_frac=0.5, stride=None, n_jobs=-1):
 
 def hstep_backtest_path(config, dataset):
     """Arquivo do backtest do ARIMA (compartilhado entre a busca HSTEP e o treino final do híbrido)."""
-    out_dir = BASE_DIR / (config.get("results_paths") or {}).get("hybrid_hstep", "results/forecasts/hybrid_hstep/")
+    out_dir = BASE_DIR / config_section(config, "results_paths")["hybrid_hstep"]
     return out_dir / f"{dataset}_hybrid_hstep_backtest.csv"
 
 
@@ -341,9 +337,8 @@ class HybridHstepBacktestTrainer:
             self.config = yaml.safe_load(f)
         paths = self.config["results_paths"]
         self.arima_dir = BASE_DIR / paths["arima"]
-        self.out_dir = BASE_DIR / paths.get("hybrid_hstep", "results/forecasts/hybrid_hstep/")
+        self.out_dir = BASE_DIR / paths["hybrid_hstep"]
         self.metrics_dir = BASE_DIR / paths["metrics"]
-        self.protocol = get_protocol(self.config)
         self.hstep_cfg = load_hstep_config(self.config)
         self.hybrid_cfg = load_hybrid_config(self.config)
 
@@ -353,15 +348,12 @@ class HybridHstepBacktestTrainer:
 
         print("\n🧬 Iniciando Treinamento: Híbrido ARIMA–N-HiTS com correção do erro de h passos")
         print(describe_compute(self.config))
-        if self.protocol != "rolling":
-            print("⚠️ O híbrido ARIMA+N-HiTS (erro h) só existe no protocolo rolling (evaluation.protocol). Nada a fazer.")
-            return
         if not self.hstep_cfg["enabled"]:
             print("ℹ️ hybrid_hstep.enabled=false: etapa pulada.")
             return
 
         deep_cfg = load_deep_config(self.config)
-        for name, info in get_datasets(self.protocol).items():
+        for name, info in get_datasets().items():
             print(f"\n=======================================\n🧬 Híbrido ARIMA–N-HiTS com correção do erro de h passos para: {name}\n=======================================")
             raw_file = BASE_DIR / info["path"]
             arima_file = self.arima_dir / f"{name}_arima_rolling.csv"

@@ -17,8 +17,9 @@ warnings.filterwarnings("ignore")
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 sys.path.append(str(BASE_DIR))
 
-from src.models.deep_profile import pick_model_horizon
-from src.utils.general import DATASETS_INFO, get_datasets, get_protocol
+from src.models.deep_profile import load_hpo_config, pick_model_horizon
+from src.utils.config import config_section
+from src.utils.general import DATASETS_INFO, get_datasets
 
 # ==============================================================================
 # MODELOS DO GRÁFICO REAL x PREVISÕES (plot_forecast_comparison)
@@ -97,7 +98,7 @@ COMPARISON_MODELS = BASE_MODELS + [{**HYBRID_STYLE, **m} for m in HYBRID_MODELS]
 # Capítulo 3, \label{fig:met-fluxo}. A figura é montada a partir da configuração do experimento, para não
 # divergir do que o código faz:
 # - conjuntos de dados, divisão treino/validação/teste, passo entre origens e número de janelas K:
-#   DATASETS_INFO (src/utils/general.py);
+#   DATASETS_INFO (seção datasets do main_config.yaml, montada em src/utils/general.py);
 # - normalização das métricas, orçamento do HPO e variantes dos híbridos: config/main_config.yaml.
 # Não lê resultados nem dados: pode ser gerada antes ou depois da execução, em qualquer máquina.
 # Saída: fig_met_fluxo.pdf (vetorial, para o LaTeX) e fig_met_fluxo.png (conferência rápida), por padrão em
@@ -227,10 +228,10 @@ def _fluxo_chave(ax, x0, x1, y, texto, fs=6.9):
 
 def _fluxo_montar_figura(config, datasets):
     """Desenha a Figura 1 e devolve o objeto Figure (sem salvar)."""
-    hpo = config.get("hpo", {})
-    n_trials = hpo.get("n_trials", 20)
-    n_trials_inf = (hpo.get("n_trials_by_model") or {}).get("Informer", n_trials)
-    norm = config.get("evaluation", {}).get("norm_stats", "train")
+    hpo = load_hpo_config(config)
+    n_trials = hpo["n_trials"]
+    n_trials_inf = (hpo["n_trials_by_model"] or {}).get("Informer", n_trials)
+    norm = config_section(config, "evaluation")["norm_stats"]
     k_fam = _fluxo_janelas_por_familia(datasets)
     h_fam = _fluxo_horizontes_por_familia(datasets)
     nomes = list(datasets)
@@ -469,103 +470,12 @@ class ResultsPlotter:
         self.forecast_hybrid = BASE_DIR / self.config["results_paths"]["forecasts"] / "hybrid"
         self.bronze_dir = BASE_DIR / self.config["data_paths"]["bronze"]
         self.forecast_dirs = {k: BASE_DIR / v for k, v in self.config["results_paths"].items()}
-        self.protocol = get_protocol(self.config)
 
         self.plots_dir.mkdir(parents=True, exist_ok=True)
 
         # Configuração visual padrão (Estilo Artigo Científico)
         plt.style.use("seaborn-v0_8-whitegrid")
         self.colors = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2"]
-
-    def plot_mse_benchmark(self, dataset_name):
-        """Gera um gráfico de barras comparando o MSE por horizonte"""
-        print(f"   📊 Gerando gráfico de barras de Benchmarking para {dataset_name}...")
-
-        metrics_file = self.metrics_dir / f"{dataset_name}_evaluation_complete.csv"
-        if not metrics_file.exists():
-            print(f"   ⚠️ Arquivo de métricas não encontrado: {metrics_file}")
-            return
-
-        df = pd.read_csv(metrics_file)
-
-        plt.figure(figsize=(12, 6))
-        ax = plt_sns.barplot(data=df, x="Horizonte", y="MSE", hue="Modelo", palette="viridis")
-
-        plt.title(f"Comparação de MSE por Horizonte de Previsão ({dataset_name})", fontsize=14, fontweight="bold")
-        plt.xlabel("Horizonte de Previsão (Horas)", fontsize=12)
-        plt.ylabel("Mean Squared Error (MSE)", fontsize=12)
-        plt.legend(title="Modelos", bbox_to_anchor=(1.05, 1), loc="upper left")
-        plt.tight_layout()
-
-        out_path = self.plots_dir / f"{dataset_name}_mse_benchmark.png"
-        plt.savefig(out_path, dpi=300, bbox_inches="tight")
-        plt.close()
-        print(f"   ✅ Gráfico de barras salvo em: {out_path.name}")
-
-    def plot_time_series_forecast(self, dataset_name):
-        """Gera um gráfico de linhas mostrando a previsão final vs dados reais"""
-        print(f"   📈 Gerando gráfico de linhas da previsão para {dataset_name}...")
-
-        preds_file = self.forecast_hybrid / f"{dataset_name}_hybrid_predictions.csv"
-        # Convenção dos datasets ETT (ETTh1, ETTh2, ETTm1, ETTm2): coluna de data
-        # sempre "date" e alvo sempre "OT". Caminho montado a partir de data_paths.raw.
-        raw_file = self.raw_dir / f"{dataset_name}.csv"
-        date_column = "date"
-        target_column = "OT"
-
-        if not preds_file.exists() or not raw_file.exists():
-            print("   ⚠️ Arquivos de previsão ou dados reais não encontrados.")
-            return
-
-        # Carrega dados reais e previsões do Híbrido e ARIMA
-        df_preds = pd.read_csv(preds_file)
-        df_preds["ds"] = pd.to_datetime(df_preds["ds"])
-
-        df_raw = pd.read_csv(raw_file)
-        df_raw = df_raw[[date_column, target_column]].copy()
-        df_raw.columns = ["ds", "Real"]
-        df_raw["ds"] = pd.to_datetime(df_raw["ds"])
-
-        # Junta os dados
-        df_plot = pd.merge(df_preds, df_raw, on="ds", how="inner")
-
-        # Vamos focar apenas nos primeiros 192 pontos do período de teste para o gráfico não ficar confuso
-        zoom_horizon = 192
-        df_plot = df_plot.head(zoom_horizon)
-
-        plt.figure(figsize=(14, 6))
-
-        # Plota os dados reais
-        plt.plot(df_plot["ds"], df_plot["Real"], label="Real (Gabarito)", color="black", linewidth=2)
-
-        # Plota o ARIMA (Baseline)
-        plt.plot(df_plot["ds"], df_plot["ARIMA"], label="ARIMA (Linear)", color="orange", linestyle="--", alpha=0.8)
-
-        # Plota o Híbrido (Proposto)
-        plt.plot(
-            df_plot["ds"],
-            df_plot["Hybrid_ARIMA_NHITS"],
-            label="Híbrido (Proposto)",
-            color="blue",
-            linewidth=2,
-            alpha=0.9,
-        )
-
-        plt.title(
-            f"Previsão de Curto/Médio Prazo: Real vs Modelos ({dataset_name} - Primeiras {zoom_horizon}h do teste)",
-            fontsize=14,
-            fontweight="bold",
-        )
-        plt.xlabel("Data/Hora", fontsize=12)
-        plt.ylabel("Valor da Série", fontsize=12)
-        plt.legend(loc="best", fontsize=11)
-        plt.grid(True, linestyle=":", alpha=0.6)
-        plt.tight_layout()
-
-        out_path = self.plots_dir / f"{dataset_name}_forecast_lines.png"
-        plt.savefig(out_path, dpi=300)
-        plt.close()
-        print(f"   ✅ Gráfico de linhas salvo em: {out_path.name}")
 
     # ==========================================================================
     # PROTOCOLO ROLLING
@@ -639,7 +549,7 @@ class ResultsPlotter:
         cutoff = cutoffs[window]
         df_win = df_preds[df_preds["cutoff"] == cutoff].sort_values("ds")
 
-        # Mesma convenção ETT do gráfico single_split: coluna "date" e alvo "OT"
+        # Convenção ETT: coluna "date" e alvo "OT"
         df_raw = pd.read_csv(raw_file)[["date", "OT"]]
         df_raw.columns = ["ds", "Real"]
         df_raw["ds"] = pd.to_datetime(df_raw["ds"])
@@ -869,10 +779,7 @@ class ResultsPlotter:
 
     def run(self):
         print("\n🎨 [PASSO 5] Gerando Visualizações para o Artigo Científico")
-        print(f"   Protocolo: {self.protocol}")
-        rolling = self.protocol == "rolling"
-        metrics_name = "evaluation_rolling" if rolling else "evaluation_complete"
-        hybrid_name = "hybrid_rolling" if rolling else "hybrid_predictions"
+        metrics_name, hybrid_name = "evaluation_rolling", "hybrid_rolling"
 
         # DATASET=<nome> ou DATASET=ALL; sem a variável, usa os datasets do experimento (PF_DATASETS/EXECUTION_LIST)
         target_dataset = os.getenv("DATASET", "").strip()
@@ -898,18 +805,14 @@ class ResultsPlotter:
         elif target_dataset:
             datasets_to_run = [target_dataset]
         else:
-            datasets_to_run = list(get_datasets(self.protocol if rolling else None))
+            datasets_to_run = list(get_datasets())
 
         for ds_name in datasets_to_run:
             print(f"\n🖼️  Processando imagens para: {ds_name}")
             try:
-                if rolling:
-                    self.plot_mse_benchmark_rolling(ds_name)
-                    self.plot_time_series_forecast_rolling(ds_name)
-                    self.plot_forecast_comparison(ds_name)
-                else:
-                    self.plot_mse_benchmark(ds_name)
-                    self.plot_time_series_forecast(ds_name)
+                self.plot_mse_benchmark_rolling(ds_name)
+                self.plot_time_series_forecast_rolling(ds_name)
+                self.plot_forecast_comparison(ds_name)
             except Exception as e:
                 print(f"   ❌ Erro ao gerar gráficos para {ds_name}: {e}")
 

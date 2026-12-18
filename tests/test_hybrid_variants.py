@@ -122,9 +122,10 @@ def test_add_alpha_column():
 
 
 def test_hybrid_config_defaults_and_validation():
-    cfg = load_hybrid_config({})
+    cfg = load_hybrid_config({})  # valores do main_config.yaml
     assert cfg["alpha"]["enabled"] and cfg["blocks"]["enabled"] and cfg["alpha"]["grid_step"] == 0.05
-    assert residual_input_sizes(cfg, {"input_size": 336}) == [336]
+    cfg0 = load_hybrid_config({"hybrid": {"residual_input_size": None}})  # null -> deep_learning.input_size
+    assert residual_input_sizes(cfg0, {"input_size": 336}) == [336]
     cfg2 = load_hybrid_config({"hybrid": {"residual_input_size": 96}})
     assert residual_input_sizes(cfg2, {"input_size": 336}) == [96]
     cfg3 = load_hybrid_config({"hybrid": {"residual_input_size_grid": [336, 96]}})

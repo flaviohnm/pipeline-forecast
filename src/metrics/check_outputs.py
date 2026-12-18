@@ -55,7 +55,7 @@ def main():
     with open(BASE_DIR / "config" / "main_config.yaml", "r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
     metrics_dir = BASE_DIR / config["results_paths"]["metrics"]
-    datasets = get_datasets("rolling")
+    datasets = get_datasets()
     incompleto = False
     for name, info in datasets.items():
         bronze = BASE_DIR / info["path"]

@@ -28,11 +28,11 @@ def test_series_problems_limpa_e_suja():
 
 def test_pf_datasets_tem_prioridade_sobre_execution_list(monkeypatch):
     monkeypatch.setenv("PF_DATASETS", "Weather, ECL")
-    assert list(get_datasets("rolling")) == ["Weather", "ECL"]
+    assert list(get_datasets()) == ["Weather", "ECL"]
     monkeypatch.setenv("PF_DATASETS", "NaoExiste")
-    assert get_datasets("rolling") == {}
+    assert get_datasets() == {}
     monkeypatch.delenv("PF_DATASETS")
-    assert set(get_datasets("rolling")) <= set(DATASETS_INFO)
+    assert set(get_datasets()) <= set(DATASETS_INFO)
 
 
 def test_preflight_detecta_bronze_ausente_e_irregular(tmp_path):

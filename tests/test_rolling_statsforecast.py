@@ -5,7 +5,7 @@ from statsforecast import StatsForecast
 from statsforecast.models import AutoETS, SeasonalNaive
 
 from src.metrics.evaluate_metrics import naive_forecasts
-from src.utils.general import check_rolling_cutoffs, get_protocol, get_rolling_origins, rolling_input
+from src.utils.general import check_rolling_cutoffs, get_rolling_origins, rolling_input
 
 INFO = {
     "freq": "h",
@@ -73,16 +73,3 @@ def test_check_rolling_cutoffs_detects_misalignment(df):
     cv_wrong = sf.cross_validation(df=df, refit=True, **kwargs).reset_index()  # sem cortar a cauda
     with pytest.raises(ValueError, match="Cutoffs gerados"):
         check_rolling_cutoffs(cv_wrong, df, origins)
-
-
-@pytest.mark.parametrize(
-    "config, expected",
-    [({}, "single_split"), ({"evaluation": {"protocol": "rolling"}}, "rolling")],
-)
-def test_get_protocol(config, expected):
-    assert get_protocol(config) == expected
-
-
-def test_get_protocol_invalid():
-    with pytest.raises(ValueError, match="protocol"):
-        get_protocol({"evaluation": {"protocol": "kfold"}})

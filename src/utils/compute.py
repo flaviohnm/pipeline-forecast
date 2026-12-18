@@ -2,7 +2,7 @@
 Escolha do dispositivo de treino das redes neurais (GPU CUDA ou CPU).
 
 Regra: `compute.accelerator` em config/main_config.yaml
-  - "auto" (padrão): usa a GPU se o PyTorch enxergar uma GPU CUDA; caso contrário, CPU.
+  - "auto": usa a GPU se o PyTorch enxergar uma GPU CUDA; caso contrário, CPU.
   - "cpu": força CPU (útil para reproduzir resultados numa máquina sem GPU).
   - "gpu": exige GPU; se não houver, cai para CPU com aviso (o pipeline não é interrompido).
 A mesma base de código roda, portanto, no Windows/CPU e no Ubuntu/GPU sem alterações.
@@ -12,7 +12,13 @@ Os modelos do NeuralForecast recebem `accelerator` e `devices` (kwargs do Traine
 
 import os
 import platform
+import sys
 from functools import lru_cache
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
+
+from src.utils.config import config_section, project_config
 
 ACCELERATOR_OPTIONS = ("auto", "cpu", "gpu")
 
@@ -68,22 +74,22 @@ def resolve_accelerator(preference="auto", cuda=None):
 def get_trainer_kwargs(config=None, cuda=None):
     """
     kwargs de dispositivo para os modelos do NeuralForecast: {"accelerator": "gpu"|"cpu", "devices": n}.
-    `config` é o dict lido de main_config.yaml (usa a seção `compute`).
+    `config` é o dict lido de main_config.yaml (usa a seção `compute`; o que faltar vem do próprio YAML).
     """
-    compute = (config or {}).get("compute", {}) or {}
-    accelerator, _ = resolve_accelerator(compute.get("accelerator", "auto"), cuda)
-    devices = int(compute.get("devices", 1)) if accelerator == "gpu" else 1
+    compute = config_section(config, "compute")
+    accelerator, _ = resolve_accelerator(compute["accelerator"], cuda)
+    devices = int(compute["devices"]) if accelerator == "gpu" else 1
     return {"accelerator": accelerator, "devices": devices}
 
 
 def describe_compute(config=None, cuda=None):
     """Linha de log com o dispositivo usado, para registrar na metodologia e nos logs de cada execução."""
-    compute = (config or {}).get("compute", {}) or {}
+    compute = config_section(config, "compute")
     cuda = cuda if cuda is not None else cuda_info()
-    accelerator, reason = resolve_accelerator(compute.get("accelerator", "auto"), cuda)
+    accelerator, reason = resolve_accelerator(compute["accelerator"], cuda)
     kwargs = get_trainer_kwargs(config, cuda)
     torch_txt = f"torch {cuda['torch']}" + (f" | CUDA {cuda['cuda']}" if cuda["cuda"] else "")
-    prefix = "⚠️ " if (accelerator == "cpu" and compute.get("accelerator", "auto") == "gpu") else "🖥️ "
+    prefix = "⚠️ " if (accelerator == "cpu" and compute["accelerator"] == "gpu") else "🖥️ "
     return (
         f"{prefix}Dispositivo de treino: {accelerator.upper()} (devices={kwargs['devices']}) - {reason} "
         f"| {torch_txt} | {platform.system()} {platform.machine()}"
@@ -92,15 +98,7 @@ def describe_compute(config=None, cuda=None):
 
 if __name__ == "__main__":
     # Diagnóstico: poetry run python src/utils/compute.py
-    from pathlib import Path
-
-    import yaml
-
-    root = Path(__file__).resolve().parent.parent.parent
-    with open(root / "config" / "main_config.yaml", "r", encoding="utf-8") as fh:
-        cfg = yaml.safe_load(fh)
-
-    print(describe_compute(cfg))
+    print(describe_compute(project_config()))
     gpu = cuda_info()
     if gpu["available"]:
         print(f"   GPUs visíveis: {gpu['count']} | GPU 0: {gpu['name']}")

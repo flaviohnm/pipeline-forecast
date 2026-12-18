@@ -1,140 +1,43 @@
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import yaml
 
 # Define a raiz do projeto para localizar o main_config.yaml
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
+sys.path.append(str(BASE_DIR))
 
-with open(BASE_DIR / "config" / "main_config.yaml", "r", encoding="utf-8") as f:
-    _config = yaml.safe_load(f)
+from src.utils.config import config_section, project_config, require
+
+_config = project_config()
 
 # Bases das camadas de dados, centralizadas no main_config.yaml
 RAW_DIR = _config["data_paths"]["raw"]
 BRONZE_DIR = _config["data_paths"]["bronze"]
 
 # ==============================================================================
-# 1. CONTROLE DE EXECUÇÃO
+# 1. DATASETS E CONTROLE DE EXECUÇÃO (fonte única: seção `datasets` do main_config.yaml)
 # ==============================================================================
-# Para rodar todos os datasets, use: ["ALL"]
-# Para rodar datasets específicos, use: ["ETTh1", "ECL", "Weather"]
-EXECUTION_LIST = ["ALL"]
+def build_datasets_info(datasets_cfg):
+    """{nome: info} a partir da seção `datasets` do YAML: cada entrada do catálogo herda `defaults`."""
+    require(datasets_cfg, ("execution_list", "defaults", "catalog"), "datasets")
+    defaults = datasets_cfg["defaults"] or {}
+    return {name: {**defaults, **(entry or {})} for name, entry in (datasets_cfg["catalog"] or {}).items()}
+
+
+_datasets_cfg = config_section(_config, "datasets")
+# Para rodar todos os datasets: ["ALL"]; específicos: ["ETTh1", "ECL"] (edite em main_config.yaml)
+EXECUTION_LIST = list(_datasets_cfg["execution_list"] or [])
+# "filename" é combinado com RAW_DIR/BRONZE_DIR em get_datasets() para montar "raw_path" e "path".
+DATASETS_INFO = build_datasets_info(_datasets_cfg)
+if not DATASETS_INFO:
+    raise ValueError("main_config.yaml sem datasets: preencha datasets.catalog.")
 
 
 # ==============================================================================
-# 2. DICIONÁRIO CENTRAL DE DATASETS
-# ==============================================================================
-# "filename" é combinado com RAW_DIR/BRONZE_DIR (vindos do main_config.yaml)
-# em get_datasets() para montar "raw_path" e "path" dinamicamente.
-DATASETS_INFO = {
-    "ETTh1": {
-        "filename": "ETTh1.csv",
-        "url": "https://raw.githubusercontent.com/zhouhaoyi/ETDataset/main/ETT-small/ETTh1.csv",
-        "target_column": "OT",
-        "date_column": "date",
-        "freq": "h",
-        "forecast_horizon": [24, 48, 168, 192, 336, 720],
-        "max_horizon": 720,
-        "test_size": 2880,
-        # 12 meses de treino (protocolo padrão ETT: 12/4/4 meses)
-        "train_size": 8640,
-        "val_size": 720,
-        "seasonal_period": 24,
-        # Protocolo rolling (evaluation.protocol): blocos treino/val/teste de 12/4/4 meses,
-        # origens a cada 1 semana dentro do bloco de teste
-        "rolling": {"val_size": 2880, "test_size": 2880, "step_size": 168},
-    },
-    "ETTh2": {
-        "filename": "ETTh2.csv",
-        "url": "https://raw.githubusercontent.com/zhouhaoyi/ETDataset/main/ETT-small/ETTh2.csv",
-        "target_column": "OT",
-        "date_column": "date",
-        "freq": "h",
-        "forecast_horizon": [24, 48, 168, 192, 336, 720],
-        "max_horizon": 720,
-        "test_size": 2880,
-        # 12 meses de treino (protocolo padrão ETT: 12/4/4 meses)
-        "train_size": 8640,
-        "val_size": 720,
-        "seasonal_period": 24,
-        # Protocolo rolling (evaluation.protocol): blocos treino/val/teste de 12/4/4 meses,
-        # origens a cada 1 semana dentro do bloco de teste
-        "rolling": {"val_size": 2880, "test_size": 2880, "step_size": 168},
-    },
-    "ETTm1": {
-        "filename": "ETTm1.csv",
-        "url": "https://raw.githubusercontent.com/zhouhaoyi/ETDataset/main/ETT-small/ETTm1.csv",
-        "target_column": "OT",
-        "date_column": "date",
-        "freq": "15min",
-        "forecast_horizon": [24, 48, 168, 192, 336, 720],
-        "max_horizon": 720,
-        "test_size": 2880,
-        # 12 meses de treino (protocolo padrão ETT: 12/4/4 meses)
-        "train_size": 34560,
-        "val_size": 720,
-        "seasonal_period": 96,
-        # Protocolo rolling: 12/4/4 meses em passos de 15 min, origens a cada 1 semana
-        "rolling": {"val_size": 11520, "test_size": 11520, "step_size": 672},
-    },
-    "ETTm2": {
-        "filename": "ETTm2.csv",
-        "url": "https://raw.githubusercontent.com/zhouhaoyi/ETDataset/main/ETT-small/ETTm2.csv",
-        "target_column": "OT",
-        "date_column": "date",
-        "freq": "15min",
-        "forecast_horizon": [24, 48, 168, 192, 336, 720],
-        "max_horizon": 720,
-        "test_size": 2880,
-        # 12 meses de treino (protocolo padrão ETT: 12/4/4 meses)
-        "train_size": 34560,
-        "val_size": 720,
-        "seasonal_period": 96,
-        # Protocolo rolling: 12/4/4 meses em passos de 15 min, origens a cada 1 semana
-        "rolling": {"val_size": 11520, "test_size": 11520, "step_size": 672},
-    },
-    "ECL": {
-        "filename": "ECL.csv",
-        "url": "https://huggingface.co/datasets/Time-HD-Anonymous/High_Dimensional_Time_Series/resolve/main/electricity.csv",
-        "target_column": "OT",
-        "date_column": "date",
-        "freq": "h",
-        "forecast_horizon": [24, 48, 168, 192, 336, 720],
-        "max_horizon": 720,
-        "test_size": 2880,
-        "val_size": 2160,
-        "seasonal_period": 24,
-        # Protocolo rolling: divisão 7/1/2 do ECL (26.304 h), origens a cada 1 semana.
-        # Ajuste os tamanhos se o arquivo baixado tiver outro comprimento (get_rolling_origins confere).
-        "train_size": 18412,
-        "rolling": {"val_size": 2632, "test_size": 5260, "step_size": 168},
-    },
-    "Weather": {
-        "filename": "Weather.csv",
-        "url": "https://huggingface.co/datasets/Time-HD-Anonymous/High_Dimensional_Time_Series/resolve/main/weather.csv",
-        "target_column": "OT",
-        "date_column": "date",
-        "freq": "10min",
-        # O arquivo usa -9999 como "sem medição" (50 valores no treino); sem tratar, o desvio-padrão do treino
-        # passa de ~18 para ~384 e o ARIMA/as redes ajustam sobre outliers.
-        "missing_values": [-9999],
-        "forecast_horizon": [24, 48, 168, 192, 336, 720],
-        "max_horizon": 720,
-        "test_size": 10539,
-        "val_size": 5269,
-        "seasonal_period": 144,
-        # Protocolo rolling: divisão 7/1/2 do Weather (52.696 passos de 10 min), origens a cada 1 semana.
-        # Ajuste os tamanhos se o arquivo baixado tiver outro comprimento (get_rolling_origins confere).
-        "train_size": 36887,
-        "rolling": {"val_size": 5270, "test_size": 10539, "step_size": 1008},
-    },
-}
-
-
-# ==============================================================================
-# 3. FUNÇÕES UTILITÁRIAS
+# 2. FUNÇÕES UTILITÁRIAS
 # ==============================================================================
 def _with_computed_paths(info):
     """Combina RAW_DIR/BRONZE_DIR (main_config.yaml) com o filename do dataset."""
@@ -161,11 +64,11 @@ def requested_datasets():
     return list(EXECUTION_LIST)
 
 
-def get_datasets(protocol=None):
+def get_datasets():
     """
     Retorna os dicionários correspondentes aos datasets definidos na EXECUTION_LIST (ou PF_DATASETS),
     já com "raw_path" e "path" calculados a partir do main_config.yaml.
-    Com protocol="rolling", datasets sem 'train_size'/'rolling' são pulados com aviso
+    Datasets sem 'train_size'/'rolling' (exigidos pelo protocolo rolling, o único do projeto) são pulados com aviso
     (em vez de interromper o script e impedir os datasets seguintes).
     """
     # Se "ALL" estiver na lista (ignorando maiúsculas/minúsculas), retorna todos
@@ -180,10 +83,9 @@ def get_datasets(protocol=None):
             else:
                 print(f"⚠️ Aviso: Dataset '{ds}' não configurado em DATASETS_INFO. Ignorando...")
 
-    if protocol == "rolling":
-        for name in [n for n, info in selected_datasets.items() if not has_rolling_config(info)]:
-            print(f"⚠️ Aviso: Dataset '{name}' sem 'train_size'/'rolling' em DATASETS_INFO; pulado no protocolo rolling.")
-            del selected_datasets[name]
+    for name in [n for n, info in selected_datasets.items() if not has_rolling_config(info)]:
+        print(f"⚠️ Aviso: Dataset '{name}' sem 'train_size'/'rolling' em DATASETS_INFO; pulado no protocolo rolling.")
+        del selected_datasets[name]
 
     return selected_datasets
 
@@ -210,17 +112,6 @@ def get_rolling_origins(info, n_rows):
         raise ValueError(f"Blocos treino+val+teste ({test_end}) excedem o tamanho da série ({n_rows}).")
 
     return list(range(test_start, test_end - max_h + 1, rolling["step_size"]))
-
-
-PROTOCOL_OPTIONS = ("single_split", "rolling")
-
-
-def get_protocol(config):
-    """Protocolo de avaliação configurado em evaluation.protocol (padrão: single_split)."""
-    protocol = config.get("evaluation", {}).get("protocol", "single_split")
-    if protocol not in PROTOCOL_OPTIONS:
-        raise ValueError(f"evaluation.protocol inválido: '{protocol}'. Use um de {PROTOCOL_OPTIONS}.")
-    return protocol
 
 
 def rolling_input(df, info):
@@ -357,4 +248,4 @@ def prepare_data(df, info, name):
 
 if __name__ == "__main__":
     # Usado pelo orquestrador: imprime, na última linha, os datasets selecionados no protocolo rolling
-    print(" ".join(get_datasets("rolling")))
+    print(" ".join(get_datasets()))

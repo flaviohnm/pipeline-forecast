@@ -77,7 +77,7 @@ O script realiza automaticamente:
 
 # ⚙️ Configuração
 
-A seleção de datasets é feita através da lista `EXECUTION_LIST`, em `src/utils/general.py`.
+A seleção de datasets é feita em `datasets.execution_list`, no `config/main_config.yaml` (a variável `PF_DATASETS` tem prioridade). O catálogo dos datasets (arquivo, URL, frequência, blocos do rolling) fica na mesma seção, em `datasets.catalog`, e os valores comuns a todos (colunas, horizontes) em `datasets.defaults`; `src/utils/general.py` só monta o `DATASETS_INFO` a partir dali.
 
 Exemplo:
 
@@ -106,16 +106,16 @@ Também em `config/main_config.yaml`:
 
 ```yaml
 evaluation:
-  norm_stats: "global"      # global | train  -> média/desvio da normalização z-score das métricas
-  protocol: "single_split"  # single_split | rolling
+  norm_stats: "train"  # global | train  -> média/desvio da normalização z-score das métricas
 ```
+
+O projeto usa um único protocolo, **rolling origin** (o antigo `single_split`, uma janela só no fim da série, foi removido em 18/12/2026):
 
 | Protocolo | Treino | Teste | Saídas de métricas |
 | --- | --- | --- | --- |
-| `single_split` (padrão, original) | série inteira menos os últimos `max_horizon` pontos | uma janela: os últimos `max_horizon` pontos | `{dataset}_evaluation_complete.csv` |
 | `rolling` | blocos treino/val/teste de 12/4/4 meses (ETT); cada modelo é treinado uma vez em treino+val | várias origens no bloco de teste, a cada 1 semana (13 janelas de 720h no ETTh1) | `{dataset}_evaluation_rolling.csv` (média ± desvio entre janelas) e `{dataset}_evaluation_rolling_windows.csv` (erro por janela) |
 
-Os blocos do `rolling` ficam em `src/utils/general.py` (`train_size` e `rolling` de cada dataset; hoje só ETTh1, ETTh2 e ETTm1).
+Os blocos do `rolling` ficam em `datasets.catalog` do `config/main_config.yaml` (`train_size` e `rolling` de cada dataset).
 No `rolling`, cada modelo grava `{dataset}_{modelo}_rolling.csv` (formato longo: `cutoff, ds, previsão`):
 
 - **ARIMA / ETS:** ajuste único em treino+val; nas demais origens os parâmetros ficam fixos e só o estado é atualizado.
@@ -131,9 +131,9 @@ No `rolling`, cada modelo grava `{dataset}_{modelo}_rolling.csv` (formato longo:
   Ressalvas: o N-HiTS usa o bloco de validação para early stopping, então suas previsões ali são otimistas e α tende a ser um pouco maior do que seria com dados inéditos; o DIRMO aninhado não é o DIRMO original (uma rede por bloco), que o NeuralForecast não permite; exige rodar ARIMA (opção 3) e N-HiTS dos resíduos (opção 9) de novo para gerar os arquivos de validação.
 - **Híbrido ARIMA–N-HiTS com correção do erro de h passos** — `src/models/hybrid_hstep_backtest.py`, seção `hybrid_hstep` do YAML, opção 11. Corrige dois pontos do híbrido aditivo: (i) a rede é treinada no **erro real de h passos** do ARIMA (backtest rolling fora da amostra: AutoARIMA ajustado nos primeiros `fit_frac` do treino, parâmetros fixos, origens a cada `stride` passos), e não no resíduo de 1 passo; (ii) a rede recebe o **trecho completo**: a exógena `path` vale a série original no contexto e a previsão do ARIMA nos H passos. Cada origem do backtest é uma série curta (contexto + H) no NeuralForecast, com alvo 0 no contexto e o erro de h passos nos H passos finais (sem scaler, sem early stopping, `max_steps` da rede NHITS_RES). Duas redes por H: **A** (só origens do treino) prevê a validação e escolhe o α(H) sem otimismo; **B** (treino+validação) prevê o teste. Colunas avaliadas: `Hybrid_ARIMA_NHITS_hstep` (aditivo) e `Hybrid_ARIMA_NHITS_hstep_alpha`; evidências em `results/metrics/{dataset}_hybrid_hstep_alpha.csv` (α, MSE de validação e `skill_residual`) e backtest em `results/forecasts/hybrid_hstep/`. É um cenário **adicional**: os híbridos anteriores seguem inalterados para comparação.
 - **Híbrido Prophet + N-HiTS:** um N-HiTS por H treinado nos resíduos do Prophet de treino+val; em cada origem o Prophet é reajustado e os resíduos do contexto recalculados. A janela de contexto dos resíduos é a mesma do híbrido com ARIMA (`hybrid.residual_input_size`); as variantes α e blocos existem só para o ARIMA.
-- **Ingênuos (último valor e sazonal):** calculados na própria avaliação, nos dois protocolos.
+- **Ingênuos (último valor e sazonal):** calculados na própria avaliação, nas mesmas janelas.
 
-Recomendado para a dissertação: `protocol: "rolling"` com `norm_stats: "train"` (já é o padrão do `main_config.yaml`).
+Recomendado para a dissertação: `norm_stats: "train"` (já é o valor do `main_config.yaml`).
 
 ### Redes neurais: hiperparâmetros e estratégia por horizonte
 
@@ -156,7 +156,7 @@ deep_learning:
 ```
 
 - `per_horizon` (padrão): uma rede MIMO por H, como Informer, PatchTST e DLinear. **Não** é a estratégia Direct de Ben Taieb et al. (2012), que treina um modelo por passo. `single_truncated`: uma única rede com H = `max_horizon`, usando os primeiros h passos (comportamento anterior).
-- Valores padrão e origem de cada um (Informer: d_model 512, 8 cabeças, lr 1e-4; N-HiTS: lr 1e-3; perda MSE) estão comentados em `src/models/deep_profile.py`.
+- Valores padrão e origem de cada um (Informer: d_model 512, 8 cabeças, lr 1e-4; N-HiTS: lr 1e-3; perda MSE) estão comentados em `config/main_config.yaml` (seção `deep_learning`), a fonte única da configuração; o código só lê e valida (`src/utils/config.py`).
 - Treinar uma rede por H aumenta o custo: cinco horizontes × quatro redes (mais os N-HiTS dos híbridos).
 
 ## GPU (Ubuntu) ou CPU
@@ -202,7 +202,7 @@ Será exibido o seguinte menu:
 =======================================================
 
 ✅ Ambiente gerenciado pelo Poetry.
-🎯 CONTROLE DE DATASETS: Gerenciado pelo arquivo src/utils/general.py
+🎯 CONTROLE DE DATASETS: seção datasets do config/main_config.yaml
 🔖 Commit atual: a1b2c3d
 
 Escolha a etapa do experimento:

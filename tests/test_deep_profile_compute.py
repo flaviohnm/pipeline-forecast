@@ -1,7 +1,6 @@
 import pytest
 
 from src.models.deep_profile import (
-    DEFAULT_DEEP_CONFIG,
     build_models,
     build_nhits,
     load_deep_config,
@@ -9,6 +8,7 @@ from src.models.deep_profile import (
     pick_model_horizon,
 )
 from src.utils.compute import describe_compute, get_trainer_kwargs, resolve_accelerator
+from src.utils.config import project_config
 
 GPU = {"available": True, "name": "NVIDIA Test GPU", "count": 1, "torch": "2.x", "cuda": "13.0", "reason": ""}
 NO_GPU = {"available": False, "name": None, "count": 0, "torch": "2.x", "cuda": None,
@@ -50,9 +50,11 @@ def test_trainer_kwargs():
 # --- deep_profile -----------------------------------------------------------
 
 
-def test_defaults_when_section_missing():
-    assert load_deep_config(None) == DEFAULT_DEEP_CONFIG
-    assert load_deep_config({})["strategy"] == "per_horizon"
+def test_section_missing_reads_main_config_yaml():
+    yaml_cfg = project_config()["deep_learning"]
+    assert load_deep_config(None) == load_deep_config({}) == load_deep_config(project_config())
+    assert load_deep_config(None)["input_size"] == yaml_cfg["input_size"]
+    assert load_deep_config(None)["models"]["Informer"] == yaml_cfg["models"]["Informer"]
 
 
 def test_override_merges_nested_values():

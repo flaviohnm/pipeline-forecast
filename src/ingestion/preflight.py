@@ -40,7 +40,7 @@ def check_dataset(name, info, base_dir=BASE_DIR):
 
 
 def main():
-    datasets = get_datasets("rolling")
+    datasets = get_datasets()
     if not datasets:
         print("ERRO nenhum dataset selecionado")
         return 1

@@ -5,7 +5,6 @@ from pathlib import Path
 import pandas as pd
 import yaml
 import numpy as np
-from neuralforecast import NeuralForecast
 
 # Define a raiz do projeto e o sys.path
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -17,7 +16,7 @@ from src.models.arima_baseline import validation_origins
 from src.models.deep_profile import build_nhits, load_deep_config, load_tuned, model_horizons, tuned_input_size
 from src.models.hybrid_variants import best_val_mse, load_hybrid_config, residual_input_sizes
 from src.utils.compute import describe_compute
-from src.utils.general import get_datasets, get_protocol, get_rolling_origins, prepare_data
+from src.utils.general import get_datasets, get_rolling_origins, prepare_data
 
 warnings.filterwarnings("ignore")
 
@@ -115,7 +114,6 @@ class HybridNHITSTrainer:
         self.resid_dir.mkdir(parents=True, exist_ok=True)
         self.metrics_dir = BASE_DIR / self.config["results_paths"]["metrics"]
         self.metrics_dir.mkdir(parents=True, exist_ok=True)
-        self.protocol = get_protocol(self.config)
         self.deep_cfg = load_deep_config(self.config)
         self.hybrid_cfg = load_hybrid_config(self.config)
 
@@ -205,7 +203,7 @@ class HybridNHITSTrainer:
         print(describe_compute(self.config))
 
         # 1. CHAMA O NOVO CONTROLADOR DE EXECUÇÃO
-        datasets_to_run = get_datasets(self.protocol)
+        datasets_to_run = get_datasets()
 
         if not datasets_to_run:
             print("❌ Nenhum dataset válido encontrado na EXECUTION_LIST. Encerrando.")
@@ -217,55 +215,7 @@ class HybridNHITSTrainer:
             print(f"🧠 Processando N-HiTS (Resíduos) para: {name}")
             print(f"=======================================")
 
-            if self.protocol == "rolling":
-                self.run_rolling(name, info)
-                continue
-
-            # 3. Carrega os resíduos (O erro não-linear extraído do ARIMA)
-            resid_path = self.resid_dir / f"{name}_arima_residuals.csv"
-            
-            if not resid_path.exists():
-                print(f"⚠️ Arquivo de resíduos não encontrado em: {resid_path}. Pulando...")
-                continue
-
-            df_res = pd.read_csv(resid_path)
-            df_res["ds"] = pd.to_datetime(df_res["ds"])
-
-            # O horizonte de previsão máximo já vem do general.py
-            horizon = info["max_horizon"]
-            input_size = int(self.deep_cfg["input_size"])
-
-            # =======================================================
-            # TRAVA DE SEGURANÇA: Compatibilidade de Janela PyTorch
-            # O val_size não pode ser matematicamente inferior ao horizonte
-            # =======================================================
-            safe_val_size = info.get("val_size", horizon)
-            if safe_val_size < horizon:
-                safe_val_size = horizon
-
-            print("\n⚙️ Configuração das Janelas MIMO:")
-            print(f"   > Input Window (Passado a observar): {input_size} pontos")
-            print(f"   > Output Window (Futuro a prever): {horizon} pontos")
-            print(f"   > Validation Size (Protegido): {safe_val_size} pontos")
-
-            # 4. Configura a Rede Neural N-HiTS
-            models = [build_nhits(horizon, self.config, input_size)]
-
-            # 5. Inicializa o motor da Nixtla
-            nf = NeuralForecast(models=models, freq=info["freq"])
-
-            # 6. Treina a rede sobre os resíduos
-            print("\n🚀 A iniciar o treino da Rede Neural...")
-            nf.fit(df=df_res, val_size=safe_val_size)
-
-            # 7. Previsão dos resíduos futuros
-            print("🔮 A prever os resíduos futuros...")
-            forecasts = nf.predict().reset_index()
-
-            # 8. Salvar as predições do N-HiTS
-            out_file = self.resid_dir / f"{name}_nhits_residuals.csv"
-            forecasts.to_csv(out_file, index=False)
-            print(f"✅ Previsões do N-HiTS salvas em: {self.resid_dir.name}/{out_file.name}")
+            self.run_rolling(name, info)
 
         print("\n🏁 Processo de Treinamento N-HiTS (Resíduos) Finalizado!\n")
 
